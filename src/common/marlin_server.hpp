@@ -268,6 +268,10 @@ void fsm_destroy(ClientFSM type);
 /// @returns whether a FSM is active
 bool is_fsm_active(ClientFSM type);
 
+/// Server task only: the UI snapshot can lag by one iteration after an FSM change.
+bool is_current_phase(FSMAndPhase expected, bool require_top);
+bool has_open_fsm();
+
 template <FSMExtendedDataSubclass DATA_TYPE>
 void fsm_change_extended(FSMAndPhase fsm_and_phase, DATA_TYPE data) {
     FSMExtendedDataManager::store(data);

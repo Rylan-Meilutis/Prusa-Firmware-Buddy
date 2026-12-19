@@ -10,6 +10,7 @@
 #include <option/has_indx.h>
 #include <option/has_mmu2.h>
 #include <option/has_ht_hotend.h>
+#include <option/has_htcontroller.h>
 #include <option/has_gcode_compatibility.h>
 #include <option/has_chamber_vents.h>
 #include <common/filament.hpp>
@@ -51,6 +52,9 @@ inline constexpr const char *m862_6_indx_lock = "INDX lock";
 #endif
 #if HAS_HT_HOTEND()
 inline constexpr const char *m862_6_ht_hotend = "HT Hotend";
+#endif
+#if HAS_HTCONTROLLER()
+inline constexpr const char *m862_6_chamber_heater = "Chamber Heater";
 #endif
 
 inline constexpr const char *m115 = "M115";
@@ -132,11 +136,16 @@ private:
         std::optional<float> filament_wipe_tower_g = { std::nullopt }; ///< Grams of filament used for wipe tower
 #endif
         bool sliced_with_input_shaper_ = false; ///< True if gcode was sliced with input shaper
+        bool serial_without_mapping = false; ///< This job will not open a second, tool-specific review.
+        bool serial_mapped_review = false; ///< Only the newly chosen tool mapping is under review.
 #if HAS_INDX()
         bool sliced_with_indx_lock_ = false; ///< True if gcode was sliced with INDX lock support
 #endif
 #if HAS_HT_HOTEND()
         bool sliced_for_ht_hotend_ = false; ///< True if gcode declares it needs the high-temperature hotend
+#endif
+#if HAS_HTCONTROLLER()
+        bool sliced_for_chamber_heater_ = false; ///< True if gcode declares it needs the chamber heater
 #endif
         bool has_preview_thumbnail_ = false; ///< True if gcode has preview thumbnail
         bool has_progress_thumbnail_ = false; ///< True if gcode has progress thumbnail
@@ -166,11 +175,34 @@ public:
      */
     void reset_info();
 
+    void begin_serial_preview(uint32_t used, [[maybe_unused]] std::optional<uint16_t> changes, bool mapping) {
+        reset_info();
+        info_.serial_without_mapping = !mapping;
+#if EXTRUDERS > 1
+        info_.total_toolchanges = changes;
+#endif
+        for (size_t i = 0; i < per_extruder_info.size(); ++i) {
+            if (used & (1u << i)) {
+                per_extruder_info[i].filament_used_g = 1.f; // Used marker, not a consumption estimate.
+            }
+        }
+    }
+
+    void begin_mapped_review() {
+        info_.serial_mapped_review = true;
+    }
+
+    // This is the metadata parser used by media preview, never the G-code executor.
+    void parse_serial_preview_line(GcodeBuffer::Container &line) {
+        uint32_t counter = 0;
+        parse_gcode({ line.begin(), line.begin() + strlen(line.data()) }, counter);
+    }
+
     // Serial preflight owns this metadata only while the printer is idle and
     // before publishing the mapping FSM. Never mutate it under a live screen.
     void set_serial_review_tool(GcodeToolIndex tool, std::string_view material) {
         auto &info = per_extruder_info[tool];
-        info = {};
+        // BEGIN clears the old job. Keep nozzle/check metadata for this one.
         info.filament_used_g = 1.f; // Used marker, not a print consumption estimate.
         info.filament_name = material;
     }

@@ -287,7 +287,9 @@ target_link_libraries(
 # Configure tinyusb
 #
 add_library(tinyusb_dependencies INTERFACE)
-target_include_directories(tinyusb_dependencies INTERFACE include/tinyusb)
+if(BOARD IN_LIST BUDDY_BOARDS)
+  target_include_directories(tinyusb_dependencies INTERFACE include/tinyusb)
+endif()
 target_link_libraries(tinyusb_dependencies INTERFACE FreeRTOS::FreeRTOS FreeRTOS::CMSIS)
 
 #
@@ -302,6 +304,15 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   add_compile_options(-Og -ggdb3)
 else()
   add_compile_options(-Oz -fmerge-all-constants)
+  if(CMAKE_CROSSCOMPILING AND PRINTER STREQUAL "MINI")
+    # Keep full printer checks, language resources and the bootloader region on 1 MiB boards. Drop
+    # diagnostic INFO strings, never warnings or host events.
+    add_compile_definitions(LOG_LOWEST_SEVERITY=3)
+    # Keep GCC's LTO partitions small enough for all localized MINI images.
+    add_link_options(
+      --param=lto-min-partition=900 --param=lto-partitions=200 -Wl,--sort-section=alignment
+      )
+  endif()
   add_link_options(-Oz)
 endif()
 

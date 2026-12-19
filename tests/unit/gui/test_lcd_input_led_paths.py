@@ -118,6 +118,9 @@ uint8_t active_screen_brightness() {return 100;}
                      'static LightState screen_light_state_for_strip_state(',
                      'static uint8_t packed_screen_brightness(')
                 ) + r'''
+static uint8_t effective_screen_brightness(LightState state) {
+ return packed_screen_brightness(config_store().screen_brightness_by_state.get(),state);
+}
 struct SideStripHandler {
  mutable std::mutex mutex;
  SideStripState state=SideStripState::printing;
@@ -145,6 +148,10 @@ struct SideStripHandler {
                      'LightState SideStripHandler::current_light_state() const'
                      )) + r'''
 }
+namespace buddy {struct ActivityTracker {
+ static ActivityTracker instance(){return {};}
+ void activity_ping(){}
+};}
 enum class BtnState_t {Pressed,Released,Held,HeldAndRight,HeldAndLeft,HeldAndReleased};
 enum class GUI_event_t {TOUCH_CLICK,TOUCH_MOVE,BTN_DN,BTN_UP,CLICK,KNOB,HELD_RELEASED};
 enum class SoundType {button_echo,blind_alert,standard_alert};

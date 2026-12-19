@@ -64,7 +64,7 @@ bool write(FILE *file) {
 #if HAS_SIDE_LEDS()
     ok &= fprintf(file, "M154.1 D%u I%u A%u P%u\n",
               pwm_to_percent(config_store().side_leds_deep_idle_brightness.get()),
-              pwm_to_percent(config_store().side_leds_dimmed_brightness.get()),
+              pwm_to_percent(config_store().lights_dimmed_brightness.get()),
               pwm_to_percent(config_store().side_leds_max_brightness.get()),
               pwm_to_percent(config_store().side_leds_print_brightness.get()))
         >= 0;

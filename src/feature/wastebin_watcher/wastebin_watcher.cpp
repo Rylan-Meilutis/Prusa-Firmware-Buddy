@@ -2,6 +2,10 @@
 #include <feature/wastebin_watcher/wastebin_watcher.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+
+#include <feature/wastebin_watcher/wastebin_volumes.hpp>
 
 #include <odometer.hpp>
 #include <config_store/store_instance.hpp>
@@ -16,6 +20,7 @@
 #include <mapi/motion.hpp>
 #include <mapi/feedrates/standard_feedrates.hpp>
 #include <nozzle_cleaner.hpp>
+#include <bsod/bsod.h>
 #include <Marlin/src/module/motion.h>
 #include <Marlin/src/module/temperature.h>
 #include <module/planner.h>
@@ -30,21 +35,73 @@ WastebinWatcher &WastebinWatcher::instance() {
     return watcher;
 }
 
-void WastebinWatcher::account_ejected_pellet() {
-    const uint32_t before = Odometer_s::instance().get_nozzle_cleaner_pellets();
-    Odometer_s::instance().add_nozzle_cleaner_pellet();
-    ++pellets_this_print_;
+namespace {
+float current_nozzle_diameter_mm() {
+    const std::optional<PhysicalToolIndex> tool = PhysicalToolIndex::currently_selected_opt();
+    return tool ? config_store().get_nozzle_diameter(*tool) : NAN;
+}
 
-    // React once, the moment the count crosses capacity during a print (unless monitoring was
-    // disabled for this print via Ignore).
-    const uint32_t cap = pause_threshold();
-    if (!marlin_server::is_printing() || ignored_for_print_ || before >= cap || before + 1 < cap) {
+/// Pellets a sequence leaves in the bin
+float deposit(nozzle_cleaner::Sequence seq) {
+    using Sequence = nozzle_cleaner::Sequence;
+    switch (seq) {
+    case Sequence::eject_blob:
+        return wastebin_volumes::blob_relative_volume(current_nozzle_diameter_mm());
+    case Sequence::purge_clean:
+        // Ends with an auto retract ramming in the cleaner
+        return wastebin_volumes::PURGE_RELATIVE_VOLUME + wastebin_volumes::RAMMING_RELATIVE_VOLUME;
+    case Sequence::power_panic_purge:
+        return wastebin_volumes::PURGE_RELATIVE_VOLUME;
+    case Sequence::clean:
+    case Sequence::quick_clean:
+    case Sequence::deep_clean:
+    case Sequence::enter_cleaner:
+    case Sequence::exit_cleaner:
+    case Sequence::enter_cleaner_from_inside:
+    case Sequence::pa_calibration_extrusion_position:
+    case Sequence::pa_calibration_wipe:
+        return 0.f;
+    case Sequence::_cnt:
+        break;
+    }
+    bsod_unreachable();
+}
+} // namespace
+
+void WastebinWatcher::account_sequence(nozzle_cleaner::Sequence seq) {
+    account(deposit(seq));
+}
+
+void WastebinWatcher::account_ramming() {
+    account(wastebin_volumes::RAMMING_RELATIVE_VOLUME);
+}
+
+void WastebinWatcher::account(float pellets) {
+    if (pellets == 0.f) {
         return;
     }
 
+    Odometer_s::instance().add_wastebin_droppings(pellets);
+}
+
+void WastebinWatcher::account_toolchange() {
+    ++toolchanges_this_print_;
+}
+
+void WastebinWatcher::react_if_full() {
+    if (!is_full()) {
+        full_handled_ = false;
+        return;
+    }
+    // Monitoring can be disabled for this print via Ignore
+    if (full_handled_ || !marlin_server::is_printing() || ignored_for_print_) {
+        return;
+    }
+    full_handled_ = true;
+
     if (config_store().nozzle_cleaner_autopause_on_full.get()) {
-        // Auto-pause: park + hold the print right here (we're on the marlin thread, directly after
-        // the eject) until the user answers the prompt. No asynchronous gcode injection.
+        // Auto-pause: park + hold the print right here (we're on the marlin thread, in G12) until
+        // the user answers the prompt. No asynchronous gcode injection.
         pause_to_empty(/*full=*/true);
     } else {
         // Auto-pause off: informational only (the print keeps running; the user cannot safely empty
@@ -53,7 +110,7 @@ void WastebinWatcher::account_ejected_pellet() {
     }
 }
 
-void WastebinWatcher::pause_to_empty(bool full) {
+bool WastebinWatcher::pause_to_empty(bool full) {
     const std::optional<PhysicalToolIndex> tool = PhysicalToolIndex::currently_selected_opt();
     // Deliberately narrower than is_printing(): the print preview (overfill prompt) also runs
     // M1986, and there is nothing to return to there.
@@ -95,8 +152,14 @@ void WastebinWatcher::pause_to_empty(bool full) {
     // full=true: the bin hit capacity, so Ignore is offered to stop checking it for this print.
     const auto prompt = full ? PhaseWastebinEmptying::prompt_full : PhaseWastebinEmptying::prompt_empty;
     fsm.change(prompt);
+#if HAS_SERIAL_PRINT()
+    if (notify_serial_host) {
+        SerialPrinting::notify_workflow("waste_bin", "waiting", "Purge bucket full. Empty and reinstall it before choosing Done.");
+    }
+#endif
 
-    switch (marlin_server::wait_for_response(prompt)) {
+    const auto answer = marlin_server::wait_for_response(prompt);
+    switch (answer) {
     case Response::Done:
         mark_emptied(); // bin emptied -> reset the counter
         break;
@@ -108,6 +171,9 @@ void WastebinWatcher::pause_to_empty(bool full) {
     }
 
 #if HAS_SERIAL_PRINT()
+    if (notify_serial_host) {
+        SerialPrinting::notify_workflow("waste_bin", "closed");
+    }
     const bool wait_for_host_resume = full && serial_resume_required_.load();
     while (wait_for_host_resume && !serial_resume_requested_.exchange(false)) {
         idle(true);
@@ -118,7 +184,7 @@ void WastebinWatcher::pause_to_empty(bool full) {
 #endif
 
     if (!printing) {
-        return; // stay parked
+        return answer == Response::Done; // stay parked
     }
 
     fsm.change(PhaseWastebinEmptying::raising_bed);
@@ -160,19 +226,39 @@ void WastebinWatcher::pause_to_empty(bool full) {
         SerialPrinting::resumed();
     }
 #endif
+    return answer == Response::Done;
 }
 
 bool WastebinWatcher::print_will_overfill() const {
-    // Pre-print projection: will the whole upcoming print overflow the bin (one pellet per toolchange)?
-    const auto total = GCodeInfo::getInstance().get_total_toolchanges();
-    if (!total.has_value()) {
-        return false;
+    if (is_full()) {
+        return true;
     }
-    return Odometer_s::instance().get_nozzle_cleaner_pellets() + *total > pause_threshold();
+    const std::optional<float> projected = projected_print_fill();
+    return projected.has_value() && fill_level() + *projected > static_cast<float>(pause_threshold());
+}
+
+std::optional<float> WastebinWatcher::projected_print_fill() const {
+    const GCodeInfo &gcode = GCodeInfo::getInstance();
+    const auto total = gcode.get_total_toolchanges();
+    if (!total.has_value()) {
+        return std::nullopt;
+    }
+
+    // The gcode does not say how the tool changes split between the tools, assume evenly
+    std::array<float, EXTRUDERS> used_nozzle_diameters_mm;
+    size_t used_count = 0;
+    for (const GCodeInfo::ExtruderInfo &extruder : gcode.get_per_extruder_info()) {
+        if (extruder.used()) {
+            used_nozzle_diameters_mm[used_count++] = extruder.nozzle_diameter.value_or(NAN);
+        }
+    }
+    return static_cast<float>(*total) * wastebin_volumes::mean_blob_relative_volume({ used_nozzle_diameters_mm.data(), used_count });
 }
 
 void WastebinWatcher::reset_print_progress() {
-    pellets_this_print_ = 0;
+    // The bin being full before the print is the job of the pre-print check
+    full_handled_ = is_full();
+    toolchanges_this_print_ = 0;
 }
 
 void WastebinWatcher::set_ignored_for_print(bool ignored) {
@@ -180,7 +266,8 @@ void WastebinWatcher::set_ignored_for_print(bool ignored) {
 }
 
 void WastebinWatcher::mark_emptied() {
-    Odometer_s::instance().reset_nozzle_cleaner_pellets();
+    Odometer_s::instance().reset_wastebin_droppings();
+    full_handled_ = false;
 }
 
 uint32_t WastebinWatcher::capacity() const {
@@ -199,15 +286,13 @@ void WastebinWatcher::set_pause_threshold(uint32_t pellets) {
 }
 
 void WastebinWatcher::set_fill_level(uint32_t pellets) {
-    Odometer_s::instance().set_nozzle_cleaner_pellets(pellets);
+    Odometer_s::instance().set_wastebin_droppings(static_cast<float>(pellets));
+    full_handled_ = false;
 }
 
 bool WastebinWatcher::serial_reset_and_hold_for_resume() {
 #if HAS_SERIAL_PRINT()
-    const bool full_prompt = marlin_vars().peek_fsm_states([](const fsm::States &states) {
-        const auto &state = states[ClientFSM::WastebinEmptying];
-        return state && state->GetPhase() == static_cast<PhaseUnderlyingType>(PhaseWastebinEmptying::prompt_full);
-    });
+    const bool full_prompt = marlin_server::is_current_phase(PhaseWastebinEmptying::prompt_full, true);
     if (!full_prompt
         || !marlin_server::serial_print_active()) {
         return false;
@@ -237,17 +322,27 @@ bool WastebinWatcher::serial_resume_after_reset() {
 #endif
 }
 
-uint32_t WastebinWatcher::fill_level() const {
-    return Odometer_s::instance().get_nozzle_cleaner_pellets();
+float WastebinWatcher::fill_level() const {
+    return Odometer_s::instance().get_wastebin_droppings();
 }
 
-std::optional<uint32_t> WastebinWatcher::expected_remaining_pellets() const {
-    // One pellet is ejected per toolchange, so the gcode's total toolchange count is the number of
-    // pellets this print will eject; subtract the ones already ejected to get what is still ahead.
+bool WastebinWatcher::is_full() const {
+    return fill_level() >= static_cast<float>(pause_threshold());
+}
+
+uint32_t WastebinWatcher::fill_percent() const {
+    return static_cast<uint32_t>(std::max(fill_level(), 0.f) * 100.f / static_cast<float>(capacity()));
+}
+
+uint32_t WastebinWatcher::projected_print_fill_percent() const {
+    return static_cast<uint32_t>(std::ceil(projected_print_fill().value_or(0.f) * 100.f / static_cast<float>(capacity())));
+}
+
+std::optional<uint32_t> WastebinWatcher::expected_remaining_toolchanges() const {
     const auto total = GCodeInfo::getInstance().get_total_toolchanges();
     if (!total.has_value()) {
         return std::nullopt;
     }
-    const uint32_t done = pellets_this_print_;
+    const uint32_t done = toolchanges_this_print_;
     return *total > done ? *total - done : 0;
 }

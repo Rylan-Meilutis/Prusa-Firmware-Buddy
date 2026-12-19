@@ -74,7 +74,9 @@ constexpr uint32_t startup_activity_duration_ms=30000;
 bool machine_operation_holds_active(bool print, bool terminal, bool host, bool held) {
     return !print && !host && held;
 }
+namespace buddy {enum class DimmingMode {never,not_printing};}
 struct SideStripHandler {
+    buddy::DimmingMode get_dimming_enabled() const {return buddy::DimmingMode::not_printing;}
     std::mutex mutex;
     rme_light_mode::State chamber_mode_state;
     rme_light_hold::State rme_hold;

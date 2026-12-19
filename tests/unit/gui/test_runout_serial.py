@@ -19,6 +19,12 @@ class SerialRunout(unittest.TestCase):
         stub = r'''
 #include <cassert>
 #include <optional>
+#include <atomic>
+#include <cstdint>
+namespace buddy {struct ActivityTracker {
+ static ActivityTracker instance(){return {};}
+ void activity_ping(){}
+};}
 #define HAS_INDX() 1
 #define HAS_CRASH_DETECTION() 1
 #define HAS_SERIAL_PRINT() 1
@@ -50,7 +56,7 @@ namespace marlin_server {
 }
 struct { marlin_server::State print_state = marlin_server::State::Printing; } vars;
 auto &marlin_vars() { return vars; }
-struct GCodeLiteral { const char *gcode; float parameter = 0; };
+struct GCodeLiteral { const char *gcode; float parameter = 0; bool is_empty() const {return !gcode;} };
 struct Flag { bool get() { return false; } };
 struct { Flag fs_autoload_enabled; template<class A, class B> void set_filament_type(A,B) {} } store;
 auto &config_store() { return store; }
@@ -60,7 +66,9 @@ struct VirtualToolIndex {
  static std::optional<VirtualToolIndex> currently_selected_opt() {return VirtualToolIndex{};}
 };
 struct PhysicalToolIndex { static constexpr unsigned count = 8;
- static PhysicalToolIndex from_raw(unsigned) { return {}; }
+ unsigned raw;
+ bool operator==(const PhysicalToolIndex &) const = default;
+ static PhysicalToolIndex from_raw(unsigned i) { return {i}; }
  std::optional<VirtualToolIndex> currently_selected_virtual_tool() const { return VirtualToolIndex{}; }
 };
 namespace stdext { template<class T> auto get_optional(std::optional<T> v) { return v; } }
@@ -69,11 +77,13 @@ enum class FilamentType { none };
 struct FilamentSensors {
  bool locked = false, m600_sent = false, has_mmu = false, autoload_sent = false, extruder_fs_independent = true;
  unsigned tool_index = 7;
+ std::atomic<std::optional<PhysicalToolIndex>> runout_check_by_state_tool{std::nullopt};
+ GCodeLiteral autoload_gcode() {return {};}
  bool isEvLocked() { return locked; }
  bool isAutoloadLocked() { return false; }
  Sensor *sensor(LogicalFilamentSensor s) { return s == LogicalFilamentSensor::extruder ? nullptr : &side; }
- bool no_filament_surely(LogicalFilamentSensor) { return false; }
- bool has_filament_surely(LogicalFilamentSensor) { return false; }
+ bool no_filament_surely(LogicalFilamentSensor s) { return sensor(s) && sensor(s)->state==FilamentSensorState::NoFilament; }
+ bool has_filament_surely(LogicalFilamentSensor s) { return sensor(s) && sensor(s)->state==FilamentSensorState::HasFilament; }
  void process_events();
 };
 '''
@@ -107,10 +117,11 @@ int main() {
             cpp = Path(directory) / 'runout.cpp'
             cpp.write_text(stub + handler + main)
             binary = Path(directory) / 'runout'
-            subprocess.run(['c++', '-std=c++23',
-                            str(cpp), '-o',
-                            str(binary)],
-                           check=True)
+            subprocess.run(
+                ['c++', '-std=c++23',
+                 str(cpp), '-latomic', '-o',
+                 str(binary)],
+                check=True)
             subprocess.run([str(binary)], check=True)
 
     def test_manual_jog_cannot_be_starved_before_first_segment(self):

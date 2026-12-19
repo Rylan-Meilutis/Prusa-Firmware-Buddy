@@ -19,8 +19,22 @@
 #endif
 #include <config_store/store_instance.hpp>
 #include <tasks.hpp>
-#include <algorithm>
 #include <warning_type.hpp>
+#include <guiconfig/guiconfig.h>
+#include <option/has_light_dimming.h>
+
+#include <algorithm>
+#include <cmath>
+
+#if HAS_ILI9488_DISPLAY()
+    #include "hw_configuration.hpp"
+    #include "ili9488.hpp"
+#endif
+
+#if HAS_LIGHT_DIMMING()
+    #include <feature/activity_tracker/activity_tracker.hpp>
+    #include <feature/light_dimming/light_dimmer.hpp>
+#endif
 
 #if HAS_SIDE_LEDS()
     #include "leds/side_strip_handler.hpp"
@@ -201,13 +215,16 @@ void LEDManager::init() {
     }
     // update the LEDs in init to turn them off (in case they were set to a color before a reset)
     // except the LCD backlight, set that to the configured readable Active brightness
-    set_lcd_brightness(active_screen_brightness());
+    apply_lcd_brightness(active_screen_brightness());
     startup_activity_started_ms = ticks_ms();
     startup_activity_active = true;
 #if HAS_SIDE_LEDS()
     SideStripHandler::instance().startup_activity_ping();
 #endif
 #if HAS_LEDS()
+    #if HAS_LIGHT_DIMMING()
+    lcd_dimming_enabled_ = config_store().lcd_dimming_enabled.get();
+    #endif
     get_status_leds().update();
 #endif
 #if HAS_I2C_EXPANDER() && BOARD_IS_XBUDDY()
@@ -250,6 +267,11 @@ void LEDManager::update() {
 #endif
 
     status_leds_handler.update();
+
+#if HAS_LIGHT_DIMMING()
+    buddy::LightDimmer::instance().update();
+#endif
+
     auto data = status_leds_handler.led_data();
 
     auto &status_leds = get_status_leds();
@@ -319,14 +341,22 @@ void LEDManager::update() {
 #endif
 }
 
+#if !HAS_SIDE_LEDS() && HAS_LIGHT_DIMMING()
+static bool use_idle_lcd_profile() {
+    return LEDManager::instance().get_lcd_dimming_enabled()
+        && buddy::LightDimmer::instance().get_mode() != buddy::DimmingMode::never
+        && buddy::ActivityTracker::instance().is_idle();
+}
+#endif
+
 void LEDManager::update_lcd_brightness() {
     if (!TaskDeps::check(TaskDeps::Tasks::bootstrap_done)) {
-        set_lcd_brightness(active_screen_brightness());
+        apply_lcd_brightness(active_screen_brightness());
         return;
     }
 
 #if HAS_SIDE_LEDS()
-    set_lcd_brightness(SideStripHandler::instance().current_screen_brightness());
+    apply_lcd_brightness(SideStripHandler::instance().current_screen_brightness());
 #else
     const marlin_server::State printer_state = marlin_vars().print_state;
     const bool print_active = printer_state == marlin_server::State::PrintInit
@@ -343,10 +373,13 @@ void LEDManager::update_lcd_brightness() {
     leds::LightState state = print_active
         ? leds::LightState::printing
         : (startup_activity_active || guided_activity
+    #if HAS_LIGHT_DIMMING()
+                    || !use_idle_lcd_profile()
+    #endif
                 ? leds::LightState::active
                 : printer_state == marlin_server::State::Idle || printer_state == marlin_server::State::Finished || printer_state == marlin_server::State::Aborted || printer_state == marlin_server::State::Exit
-                ? leds::LightState::idle
-                : leds::LightState::active);
+                    ? leds::LightState::idle
+                    : leds::LightState::active);
     const bool terminal_print_state = printer_state == marlin_server::State::Finished || printer_state == marlin_server::State::Aborted || printer_state == marlin_server::State::Idle || printer_state == marlin_server::State::Exit;
     if (print_active && !print_override_session_active) {
         print_screen_brightness_overridden = false;
@@ -379,7 +412,15 @@ void LEDManager::update_lcd_brightness() {
         : print_active && print_screen_brightness_overridden
         ? print_screen_brightness_override
         : (config_store().screen_brightness_by_state.get() >> leds::light_state_shift(state)) & 0xff;
-    set_lcd_brightness(screen_wake_active
+    #if HAS_LIGHT_DIMMING()
+    if (lcd_dimming_enabled_ && !screen_wake_active && print_active && !print_screen_brightness_overridden
+        && buddy::LightDimmer::instance().get_mode() == buddy::DimmingMode::always) {
+        const auto pwm = buddy::LightDimmer::instance().brightness(std::min<uint8_t>(brightness, 100) * 255 / 100, buddy::DimDuringAlerts::no);
+        apply_lcd_brightness((pwm * 100 + 127) / 255);
+        return;
+    }
+    #endif
+    apply_lcd_brightness(screen_wake_active
             ? brightness
             : print_active && print_screen_brightness_overridden
             ? std::min<uint8_t>(brightness, 100)
@@ -410,10 +451,13 @@ bool LEDManager::wake_lcd_from_dim_idle() {
     const leds::LightState state = print_active
         ? leds::LightState::printing
         : (guided_activity
+    #if HAS_LIGHT_DIMMING()
+                    || !use_idle_lcd_profile()
+    #endif
                 ? leds::LightState::active
                 : printer_state == marlin_server::State::Idle || printer_state == marlin_server::State::Finished || printer_state == marlin_server::State::Aborted || printer_state == marlin_server::State::Exit
-                ? leds::LightState::idle
-                : leds::LightState::active);
+                    ? leds::LightState::idle
+                    : leds::LightState::active);
     const uint8_t brightness = print_active && print_screen_brightness_overridden
         ? print_screen_brightness_override
         : (config_store().screen_brightness_by_state.get() >> leds::light_state_shift(state)) & 0xff;
@@ -424,7 +468,7 @@ bool LEDManager::wake_lcd_from_dim_idle() {
     lcd_brightness_wake_until_ms = ticks_ms();
     lcd_brightness_wake_percent = lcd_brightness_wake_from_print_override ? leds::minimum_screen_brightness(leds::LightState::active)
                                                                           : active_screen_brightness();
-    set_lcd_brightness(lcd_brightness_wake_percent);
+    apply_lcd_brightness(lcd_brightness_wake_percent);
     return true;
 }
 #endif
@@ -444,7 +488,7 @@ void LEDManager::set_print_screen_brightness(uint8_t brightness) {
     print_screen_brightness_overridden = true;
     lcd_brightness_wake_until_ms = 0;
     lcd_brightness_wake_from_print_override = false;
-    set_lcd_brightness(print_screen_brightness_override);
+    apply_lcd_brightness(print_screen_brightness_override);
 }
 #endif
 
@@ -484,7 +528,45 @@ void LEDManager::enter_power_panic() {
     osThreadResume(displayTaskHandle);
 }
 
-void LEDManager::set_lcd_brightness(uint8_t brightness) {
+uint8_t LEDManager::get_lcd_brightness() const {
+    return active_screen_brightness();
+}
+
+void LEDManager::set_lcd_brightness(uint8_t value) {
+    value = clamp_screen_brightness(LightState::active, value);
+#if HAS_SIDE_LEDS()
+    SideStripHandler::instance().set_screen_brightness(LightState::active, value);
+#else
+    constexpr unsigned shift = light_state_shift(LightState::active);
+    config_store().screen_brightness_by_state.apply([value](uint32_t &stored) {
+        stored = (stored & ~(0xffu << shift)) | (uint32_t(value) << shift);
+    });
+#endif
+}
+
+/// The eye sees roughly the square root of the backlight power, so the PWM has to fall
+/// much faster than the brightness at the dark end of the range.
+/// @param brightness perceived brightness, 0 = off, 255 = full
+static uint8_t lcd_backlight_pwm(uint8_t brightness) {
+    return static_cast<uint8_t>(std::lround(brightness * brightness / 255.f));
+}
+
+#if HAS_LIGHT_DIMMING()
+bool LEDManager::get_lcd_dimming_enabled() const {
+    return lcd_dimming_enabled_;
+}
+
+void LEDManager::set_lcd_dimming_enabled(bool value) {
+    config_store().lcd_dimming_enabled.set(value);
+    lcd_dimming_enabled_ = value;
+}
+#endif
+
+bool LEDManager::is_lcd_off() const {
+    return lcd_brightness_is_off();
+}
+
+void LEDManager::apply_lcd_brightness(uint8_t brightness) {
     if (brightness > 100) {
         brightness = 100;
     }
@@ -528,7 +610,9 @@ void LEDManager::set_lcd_brightness(uint8_t brightness) {
 #else
     // LCD backlight is connected to the green channel of the fourth LED (index 3) on the status strip
     auto &status_leds = get_status_leds();
+    const uint8_t pwm = lcd_backlight_pwm((brightness * 255) / 100);
     #if HAS_ILI9488_DISPLAY()
+    const bool controller_backlight = buddy::hw::Configuration::Instance().has_display_backlight_control();
     if (lcd_brightness_changed && brightness == 0) {
         ili9488_suppress_display_writes(false);
         ili9488_clear_full_black();
@@ -550,13 +634,15 @@ void LEDManager::set_lcd_brightness(uint8_t brightness) {
             lcd_output_enabled = true;
         }
         ili9488_brightness_enable();
-        ili9488_brightness_set((brightness * 255) / 100);
+        ili9488_brightness_set(controller_backlight ? pwm : 255);
     }
+    #else
+    constexpr bool controller_backlight = false;
     #endif
     // LCD sleep/wake owns only the backlight channel, never the three status
     // pixels. Blanking the whole strip here couples LCD interaction to status
     // illumination and interrupts the print animation on sleep/wake.
-    status_leds.set(ColorRGBW(0, (brightness * 255) / 100, 0).data, 3);
+    status_leds.set(ColorRGBW(0, controller_backlight ? 255 : pwm, 0).data, 3);
     status_leds.update();
 #endif
 }

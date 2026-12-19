@@ -139,6 +139,7 @@ bool lease = true, locked = false, processing = false, screen = false;
 int timer_starts = 0, print_starts = 0, creates = 0, host_cancels = 0;
 struct SerialPrinting { static void start_inactivity_window() {} };
 namespace serial_remote_control { bool session_active() {return lease;} }
+namespace rme_preflight {bool can_prepare(uint32_t id) {return id!=99;}}
 namespace printer_lock { bool locked() {return ::locked;} }
 bool is_processing() {return processing;}
 struct { bool is_active(ClientFSM) {return screen;} } fsm_states;
@@ -160,6 +161,7 @@ void tick() {
 }
 int main() {
     assert(!serial_print_prepare(0));
+    assert(!serial_print_prepare(99)); // Checks still outstanding.
     lease=false; assert(!serial_print_prepare(1)); lease=true;
     locked=true; assert(!serial_print_prepare(1)); locked=false;
     processing=true; assert(!serial_print_prepare(1)); processing=false;

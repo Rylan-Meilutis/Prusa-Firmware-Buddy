@@ -5,6 +5,10 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#if __has_include(<option/has_wastebin_fill_tracking.h>)
+    #include <option/has_wastebin_fill_tracking.h>
+    #include <option/xl_enclosure_support.h>
+#endif
 
 namespace rme_tune {
 // Cache only the values actually serialized. Stable names keep optional
@@ -38,11 +42,19 @@ public:
 private:
     static constexpr std::array keys {
         "speed", "fan", "dock_fan", "dock_rpm", "heatbreak_pwm", "heatbreak_rpm", "part_fan_rpm",
-        "controller_fan_pwm", "controller_fan_rpm", "heatbreak_temp", "buddy_mcu", "buddy_board",
-        "head_mcu", "head_board", "head_ambient", "chamber_temp", "progress_percent", "progress_remaining",
-        "host_percent", "stealth", "auto_pa", "printing", "light", "lcd", "screen_print", "chamber_print",
-        "status_print", "material_cooling", "print_filter", "post_filter", "F0", "F1", "F2", "F3", "F4",
-        "F5", "F6", "F7", "toolmap", "pellet_ejection_entry_only"
+            "controller_fan_pwm", "controller_fan_rpm", "heatbreak_temp", "buddy_mcu", "buddy_board",
+            "head_mcu", "head_board", "head_ambient", "chamber_temp", "progress_percent", "progress_remaining",
+            "host_percent", "stealth", "auto_pa", "printing", "light", "lcd", "screen_print", "chamber_print",
+            "status_print", "material_cooling", "print_filter", "post_filter", "F0", "F1", "F2", "F3", "F4",
+            "F5", "F6", "F7", "toolmap", "pellet_ejection_entry_only",
+#if __has_include(<option/has_wastebin_fill_tracking.h>)
+    #if HAS_WASTEBIN_FILL_TRACKING()
+            "bucket_tenths", "bucket_capacity", "bucket_threshold",
+    #endif
+    #if XL_ENCLOSURE_SUPPORT()
+            "enclosure_min_pwm", "chamber_heater", "heater_held", "heater_fault", "heater_fan_pwm", "chamber_limit",
+    #endif
+#endif
     };
     std::array<int64_t, keys.size()> values {};
     std::bitset<keys.size()> valid;

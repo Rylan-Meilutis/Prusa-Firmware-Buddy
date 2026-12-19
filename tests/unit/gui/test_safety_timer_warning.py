@@ -21,12 +21,20 @@ class SafetyTimerWarnings(unittest.TestCase):
 #include <optional>
 #define debug_assert assert
 #define HAS_HUMAN_INTERACTIONS() UI
+#define HAS_CHAMBER_API() HT
+#define HAS_HTCONTROLLER() HT
 #define PRINTER_IS_PRUSA_iX() IX
 #define ACTION_ON_SAFETY_TIMER_EXPIRED 1
 enum class WarningType { NozzleTimeout, HeatersTimeout };
 int selected=-1, bed_target=0, warning_count=0, host_events=0;
 int hotend_disables=0, all_disables=0, display_clears=0;
 bool processing=false, printing=false;
+struct Chamber {
+    std::optional<int> target;
+    auto target_temperature() const { return target; }
+    void set_target_temperature(std::optional<int> temp) { target=temp; }
+} ht;
+auto &chamber(){return ht;}
 std::optional<WarningType> warning;
 struct PhysicalToolIndex {
     static std::array<int, 8> all() { return {0,1,2,3,4,5,6,7}; }
@@ -129,6 +137,16 @@ int main() {
         }
         assert(!timer.prevent_recursion_);
     }
+#if HT
+    // Even an offline heater keeps its target. Disabling just the bed timer
+    // must not let the chamber resume heating later without an operator.
+    selected=-1; hotends={}; printing=false; processing=false; bed_target=90;
+    ht.target=55; warning_count=host_events=0;
+    SafetyTimer idle; idle.bed_timer_enabled_=false; idle.trigger();
+    assert(bed_target==90 && !ht.target && host_events==1);
+    assert(!UI || (warning_count==1 && warning==WarningType::HeatersTimeout));
+    ht.target=55; printing=true; idle.trigger(); assert(ht.target==55); ht.target.reset();
+#endif
     // iX Finished must not cool the bed or claim that it did.
     if(IX) {
         printing=false; selected=-1; hotends={}; bed_target=110;
@@ -147,9 +165,12 @@ int main() {
     assert(timer.nozzle_temperatures_to_restore_[0]==210);
 }
 '''
-        for ui, ix in ((1, 0), (0, 0), (1, 1)):
-            with self.subTest(ui=ui, ix=ix):
-                self.run_cpp(f"#define UI {ui}\n#define IX {ix}\n" + harness)
+        for ui, ix, ht in ((1, 0, 0), (0, 0, 0), (1, 1, 0), (1, 0, 1), (0, 0,
+                                                                        1)):
+            with self.subTest(ui=ui, ix=ix, ht=ht):
+                self.run_cpp(
+                    f"#define UI {ui}\n#define IX {ix}\n#define HT {ht}\n" +
+                    harness)
 
 
 if __name__ == "__main__":

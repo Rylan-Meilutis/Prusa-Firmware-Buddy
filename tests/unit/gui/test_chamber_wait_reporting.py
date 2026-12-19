@@ -50,6 +50,8 @@ struct SkippableGCode {struct Guard {bool is_skip_requested(){return skip;}};voi
 auto &skippable_gcode(){return skippable;}
 struct Planner {bool draining(){return ::draining;}} planner;
 struct Chamber {
+ bool held=false;
+ bool heater_held() const {return held;}
  bool supported=true,wait=false;float target=0;
  std::optional<float> current=20;
  struct Caps {bool supported;bool temperature_control(){return supported;} bool temperature_control_at_this_moment(){return supported;}};

@@ -31,8 +31,8 @@
 #include "screen_menu_hardware_tune.hpp"
 #include "screen_help_fw_update.hpp"
 #include "screen_firmware_update.hpp"
-#include <option/has_wastebin_fill_tracking.h>
-#if HAS_WASTEBIN_FILL_TRACKING()
+#include <option/has_wastebin_counter.h>
+#if HAS_WASTEBIN_COUNTER()
     #include "screen_menu_wastebin.hpp"
 #endif
 #include "screen_menu_system.hpp"
@@ -47,6 +47,7 @@
 #include <screen_menu_tune.hpp>
 #include <screen_menu_filament.hpp>
 #include <screen_printer_setup.hpp>
+#include <screen/screen_menu_printer_functions.hpp>
 
 #include <screen/filament/screen_filament_management.hpp>
 #include <screen/filament/screen_filament_management_list.hpp>
@@ -173,7 +174,7 @@ template struct MI_SCREEN_CTOR<ScreenMenuHardware>;
 template struct MI_SCREEN_CTOR<ScreenMenuHardwareTune>;
 template struct MI_SCREEN_CTOR<ScreenHelpFWUpdate>;
 template struct MI_SCREEN_CTOR<ScreenFirmwareFileBrowser>;
-#if HAS_WASTEBIN_FILL_TRACKING()
+#if HAS_WASTEBIN_COUNTER()
 template struct MI_SCREEN_CTOR<ScreenMenuWastebin>;
 #endif
 template struct MI_SCREEN_CTOR<ScreenMenuSystem>;
@@ -184,6 +185,7 @@ template struct MI_SCREEN_CTOR<ScreenMenuInfo>;
 template struct MI_SCREEN_CTOR<ScreenFactoryReset>;
 template struct MI_SCREEN_CTOR<ScreenMenuInputShaper>;
 template struct MI_SCREEN_CTOR<ScreenPrinterSetup>;
+template struct MI_SCREEN_CTOR<ScreenMenuPrinterFunctions>;
 
 #if DEVELOPMENT_ITEMS()
 template struct MI_SCREEN_CTOR<ScreenMenuAdvancedFooterSettings>;

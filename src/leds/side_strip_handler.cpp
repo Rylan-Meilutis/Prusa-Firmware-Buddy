@@ -1,4 +1,5 @@
 #include "leds/side_strip_handler.hpp"
+#include <leds/led_manager.hpp>
 #include <leds/status_leds_handler.hpp>
 #include <led_animation_controller/simple_transition_controller.hpp>
 #include "marlin_server.hpp"
@@ -14,6 +15,8 @@
 #if HAS_CHAMBER_FILTRATION_API()
     #include <feature/chamber_filtration/chamber_filtration.hpp>
 #endif
+#include <config_store/store_instance.hpp>
+#include <feature/light_dimming/light_dimmer.hpp>
 
 namespace leds {
 
@@ -98,6 +101,19 @@ static LightState screen_light_state_for_strip_state(SideStripState state, bool 
 
 static uint8_t packed_screen_brightness(uint32_t values, LightState state) {
     return clamp_screen_brightness(state, (values >> light_state_shift(state)) & 0xff);
+}
+
+static uint8_t effective_screen_brightness(LightState state) {
+    const bool dim = LEDManager::instance().get_lcd_dimming_enabled();
+    if (!dim && (state == LightState::idle || state == LightState::deep_idle)) {
+        state = LightState::active;
+    }
+    const auto brightness = packed_screen_brightness(config_store().screen_brightness_by_state.get(), state);
+    auto &dimmer = buddy::LightDimmer::instance();
+    if (dim && state == LightState::printing && dimmer.get_mode() == buddy::DimmingMode::always) {
+        return (dimmer.brightness(brightness * 255 / 100, buddy::DimDuringAlerts::no) * 100 + 127) / 255;
+    }
+    return brightness;
 }
 
 SideStripHandler &SideStripHandler::instance() {
@@ -224,7 +240,7 @@ void SideStripHandler::set_door_open(bool open, uint16_t raw_data) {
         const LightState light_state = screen_light_state_for_strip_state(state, print_active_for_leds(), resolved_light_state);
         const uint8_t brightness = light_state == LightState::printing && print_screen_brightness_overridden
             ? print_screen_brightness_override
-            : packed_screen_brightness(config_store().screen_brightness_by_state.get(), light_state);
+            : effective_screen_brightness(light_state);
         if ((light_state == LightState::idle || light_state == LightState::deep_idle || light_state == LightState::printing) && brightness < 15) {
             screen_brightness_wake_from_print_override = light_state == LightState::printing;
             screen_brightness_wake_percent = screen_brightness_wake_from_print_override ? minimum_screen_brightness(LightState::active) : active_screen_brightness();
@@ -237,8 +253,7 @@ void SideStripHandler::set_door_open(bool open, uint16_t raw_data) {
 void SideStripHandler::set_custom_color(ColorRGBW color, uint32_t duration_ms, uint32_t transition_ms) {
     std::lock_guard lock(mutex);
     custom_color.emplace(color, ticks_ms(), duration_ms, transition_ms);
-    // Set state temporarily to off to force a change in case the state is already custom_color
-    state = SideStripState::off;
+    state = SideStripState::unknown;
 }
 
 void SideStripHandler::update() {
@@ -344,7 +359,7 @@ void SideStripHandler::update() {
                 if (off_timeout_ms > 0 && elapsed_ms >= dim_timeout_ms && elapsed_ms - dim_timeout_ms >= off_timeout_ms) {
                     active_timestamp_ms = 0;
                     change_state(SideStripState::off);
-                } else if (elapsed_ms >= dim_timeout_ms) {
+                } else if (elapsed_ms >= dim_timeout_ms && get_dimming_enabled() != buddy::DimmingMode::never) {
                     change_state(SideStripState::dimmed);
                 } else {
                     change_state(SideStripState::active);
@@ -352,7 +367,6 @@ void SideStripHandler::update() {
             }
         }
     }
-
     controller.update();
 }
 
@@ -461,11 +475,9 @@ bool SideStripHandler::consume_rme_hold_automatic_release() {
 
 void SideStripHandler::load_config() {
     std::lock_guard lock(mutex);
-    dimmed_brightness = config_store().side_leds_dimmed_brightness.get();
     print_brightness = config_store().side_leds_print_brightness.get();
     max_brightness = config_store().side_leds_max_brightness.get();
     deep_idle_brightness = config_store().side_leds_deep_idle_brightness.get();
-    dimming_enabled = config_store().side_leds_dimming_enabled.get();
     main_light_state_mask = config_store().side_leds_state_mask.get();
     activity_timeout_s = config_store().side_leds_activity_timeout_s.get();
     event_timeout_s = config_store().side_leds_event_timeout_s.get();
@@ -484,41 +496,27 @@ uint8_t SideStripHandler::get_max_brightness() const {
 void SideStripHandler::set_max_brightness(uint8_t value) {
     config_store().side_leds_max_brightness.set(value);
     std::lock_guard lock(mutex);
-    if (max_brightness == value) {
-        return;
-    }
-
     max_brightness = value;
     // Force a state refresh so the current state's color is recalculated.
     state = SideStripState::unknown;
 }
 
 uint8_t SideStripHandler::get_dimmed_brightness() const {
-    std::lock_guard lock(mutex);
-    return dimmed_brightness;
+    return buddy::LightDimmer::instance().get_dimmed_brightness();
 }
 
 void SideStripHandler::set_dimmed_brightness(uint8_t value) {
-    config_store().side_leds_dimmed_brightness.set(value);
-    std::lock_guard lock(mutex);
-    if (dimmed_brightness == value) {
-        return;
-    }
+    set_brightness(LightState::idle, value);
+}
 
-    dimmed_brightness = value;
-    // Force a state refresh so the current state's color is recalculated.
+buddy::DimmingMode SideStripHandler::get_dimming_enabled() const {
+    return buddy::LightDimmer::instance().get_mode();
+}
+
+void SideStripHandler::set_dimming_enabled(buddy::DimmingMode value) {
+    buddy::LightDimmer::instance().set_mode(value);
+    std::lock_guard lock(mutex);
     state = SideStripState::unknown;
-}
-
-DimmingEnabled SideStripHandler::get_dimming_enabled() const {
-    std::lock_guard lock(mutex);
-    return dimming_enabled;
-}
-
-void SideStripHandler::set_dimming_enabled(DimmingEnabled value) {
-    config_store().side_leds_dimming_enabled.set(value);
-    std::lock_guard lock(mutex);
-    dimming_enabled = value;
 }
 
 bool SideStripHandler::get_main_light_enabled(LightState state) const {
@@ -547,7 +545,7 @@ uint8_t SideStripHandler::get_brightness(LightState state) const {
     case LightState::deep_idle:
         return deep_idle_brightness;
     case LightState::idle:
-        return dimmed_brightness;
+        return get_dimmed_brightness();
     case LightState::active:
         return max_brightness;
     case LightState::printing:
@@ -565,8 +563,7 @@ void SideStripHandler::set_brightness(LightState state, uint8_t value) {
         deep_idle_brightness = value;
         break;
     case LightState::idle:
-        config_store().side_leds_dimmed_brightness.set(value);
-        dimmed_brightness = value;
+        buddy::LightDimmer::instance().set_dimmed_brightness(value);
         break;
     case LightState::active:
         config_store().side_leds_max_brightness.set(value);
@@ -610,7 +607,7 @@ uint8_t SideStripHandler::current_screen_brightness() const {
     if (light_state == LightState::printing && print_active_for_leds() && print_screen_brightness_overridden) {
         return print_screen_brightness_override;
     }
-    return packed_screen_brightness(config_store().screen_brightness_by_state.get(), light_state);
+    return effective_screen_brightness(light_state);
 }
 
 bool SideStripHandler::wake_screen_from_dim_idle() {
@@ -631,7 +628,7 @@ bool SideStripHandler::wake_screen_from_dim_idle() {
     const LightState light_state = screen_light_state_for_strip_state(state, print_active_for_leds(), resolved_light_state);
     const uint8_t brightness = light_state == LightState::printing && print_screen_brightness_overridden
         ? print_screen_brightness_override
-        : packed_screen_brightness(config_store().screen_brightness_by_state.get(), light_state);
+        : effective_screen_brightness(light_state);
     const bool wake_from_dim = (light_state == LightState::idle || light_state == LightState::deep_idle || light_state == LightState::printing)
         && brightness < 15;
     if (wake_from_dim) {
@@ -806,7 +803,11 @@ SideStripState SideStripHandler::current_state() const {
 
 leds::ColorRGBW SideStripHandler::color() const {
     std::lock_guard lock(mutex);
-    return controller_instance().color();
+    const auto color = controller_instance().color();
+    if (state == SideStripState::printing && !print_brightness_overridden && get_dimming_enabled() == buddy::DimmingMode::always) {
+        return color.clamp(buddy::LightDimmer::instance().brightness(255, buddy::DimDuringAlerts::no));
+    }
+    return color;
 }
 
 uint8_t SideStripHandler::current_brightness() const {
@@ -866,7 +867,7 @@ ColorRGBW SideStripHandler::get_color_for_state(SideStripState state) const {
     case SideStripState::off:
         return base_color.clamp(deep_idle_brightness);
     case SideStripState::dimmed:
-        return base_color.clamp(dimmed_brightness);
+        return base_color.clamp(get_dimmed_brightness());
     case SideStripState::printing:
         return base_color.clamp(print_active_for_leds() && print_brightness_overridden ? print_brightness_override : print_brightness);
     case SideStripState::active:

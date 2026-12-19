@@ -2,7 +2,7 @@
 
 #include <utils/led_color.hpp>
 #include "printers.h"
-#include "dimming_enabled.hpp"
+#include <feature/light_dimming/dimming_mode.hpp>
 #include "light_state.hpp"
 #include <rme_light_hold.hpp>
 #include <rme_light_mode.hpp>
@@ -70,8 +70,9 @@ public:
     uint8_t get_dimmed_brightness() const;
     void set_dimmed_brightness(uint8_t value);
 
-    DimmingEnabled get_dimming_enabled() const;
-    void set_dimming_enabled(DimmingEnabled value);
+    buddy::DimmingMode get_dimming_enabled() const;
+    bool is_dimmed() const;
+    void set_dimming_enabled(buddy::DimmingMode value);
     bool get_main_light_enabled(LightState state) const;
     void set_main_light_enabled(LightState state, bool value);
     uint8_t get_brightness(LightState state) const;
@@ -126,10 +127,6 @@ public:
     /// Combined internal strip and external bar output, not the requested mode.
     uint8_t current_chamber_brightness() const;
 
-    /// True while the strip is dimmed down due to inactivity.
-    /// Honours the dimming mode (Never/Always/On Idle), the inactivity timer and the printing state.
-    bool is_dimmed() const;
-
 private:
     void restart_idle_countdown(uint32_t now);
     void change_state(SideStripState state);
@@ -146,9 +143,7 @@ private:
     mutable freertos::Mutex mutex;
 
     // Values are initialized from config store by load_config() in constructor
-    DimmingEnabled dimming_enabled;
     uint8_t max_brightness;
-    uint8_t dimmed_brightness;
     uint8_t print_brightness;
     uint8_t deep_idle_brightness;
     uint8_t main_light_state_mask;

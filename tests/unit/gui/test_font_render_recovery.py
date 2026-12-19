@@ -20,6 +20,7 @@ class FontRecovery(unittest.TestCase):
         subprocess.run([
             "c++", "-std=c++20", "-fsanitize=address,undefined", "-g", "-I",
             str(ROOT / "src/gui"), "-I",
+            str(ROOT / "src/guiapi/include"), "-I",
             str(ROOT / "src/common"), "-I",
             str(ROOT / "src/common/utils"), "-I",
             str(ROOT / "include"), "-I",
@@ -119,20 +120,18 @@ int main(int argc,char **argv) {
 #include <cstring>
 #define PRINTER_IS_PRUSA_MINI() 0
 #define BOARD_IS_XBUDDY() 1
+#include "glyph_store.hpp"
+using display::store_glyph;
 using unichar=uint32_t;
 struct font_t { uint8_t w,h; };
 struct StoreCharInBufferMeasure { explicit StoreCharInBufferMeasure(const font_t *) {} };
-struct Color { uint8_t value; };
-constexpr size_t STORE_FN_PIXEL_SIZE=3;
+constexpr size_t BuffNATIVE_PIXEL_SIZE=3;
 std::array<uint8_t,5760> pixels;
 bool resource_ok;
-struct DispBuffer {
- Color bg,fg;
- DispBuffer(int,Color bg,Color fg):bg(bg),fg(fg) {}
- void OffsetInsert(uint8_t alpha,uint32_t offset) {
-   assert(offset+3<=pixels.size());
-   for(int i=0;i<3;++i) pixels[offset+i]=alpha ? fg.value : bg.value;
- }
+struct BorrowBuffer { uint8_t *buffer = pixels.data(); };
+struct GlyphPalette {
+ std::array<uint32_t,16> native{};
+ GlyphPalette() { native[15]=0xffffff; }
 };
 uint32_t get_char_position_in_font(unichar c,const font_t *) { return c; }
 bool load_external_font_glyph(const font_t *,uint32_t,uint8_t *out,size_t size) {
@@ -144,18 +143,18 @@ bool load_external_font_glyph(const font_t *,uint32_t,uint8_t *out,size_t size) 
 int main() {
  for(const font_t &font : {font_t{9,16},font_t{11,19},font_t{13,22},font_t{30,53}}) {
    pixels.fill(0xa5); resource_ok=false;
-   store_char_in_buffer(1,0,'A',&font,{0},{255});
+   store_char_in_buffer(1,0,'A',&font,{});
    const size_t used=font.w*font.h*3;
    for(size_t i=0;i<used;++i) assert(pixels[i]==0);
    for(size_t i=used;i<pixels.size();++i) assert(pixels[i]==0xa5);
    pixels.fill(0xa5); resource_ok=true;
-   store_char_in_buffer(1,0,'A',&font,{0},{255});
+   store_char_in_buffer(1,0,'A',&font,{});
    for(size_t i=0;i<used;++i) assert(pixels[i]==255);
  }
  const font_t font{9,16}; pixels.fill(0xa5); resource_ok=true;
- store_char_in_buffer(2,0,'A',&font,{0},{255});
+ store_char_in_buffer(2,0,'A',&font,{});
  resource_ok=false;
- store_char_in_buffer(2,1,'B',&font,{0},{255});
+ store_char_in_buffer(2,1,'B',&font,{});
  for(size_t y=0;y<16;++y) for(size_t x=0;x<18;++x)
    for(size_t byte=0;byte<3;++byte) assert(pixels[(y*18+x)*3+byte]==(x<9?255:0));
 }

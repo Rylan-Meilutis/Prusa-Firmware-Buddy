@@ -33,16 +33,7 @@ void WindowMenuCompatibilityChecks::setup(Mode mode) {
         mode, //
         [&](GCodeMode) {
             gcode_compatibility::CompatibilityReport report;
-            if (tools_mapping::is_tool_mapping_possible()) {
-                // Only report non-tool related problems
-                // Tool checks will be handled on the tool mapping screen
-                report.generate_without_toolmapping();
-
-            } else {
-                // There will be no separate tooomapping screen,
-                // so show all problems, with the naive 1:1 toolmapping
-                report.generate_full({});
-            }
+            report.generate_for_preview();
 
             add_items_from_report(report, gcode_compatibility::CompatibilityReport::AggregateTools::yes); //
         },

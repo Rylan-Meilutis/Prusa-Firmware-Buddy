@@ -1,4 +1,5 @@
 #include <rme_protocol_parser.hpp>
+#include <rme_preflight.hpp>
 #include <rme_file_transfer.hpp>
 #include <rme_firmware_status.hpp>
 #include <m976_material.hpp>
@@ -34,6 +35,44 @@
 #else
     #include <catch2/catch.hpp>
 #endif
+
+TEST_CASE("preflight only parses bounded preview declarations") {
+    using rme_preflight::valid_metadata;
+    CHECK(valid_metadata("M115 U9.2.0"));
+    CHECK(valid_metadata("M862.1 T0 P0.4 A1 F1"));
+    CHECK(valid_metadata("M862.6 P\"Chamber Heater\""));
+    CHECK_FALSE(valid_metadata("M115"));
+    CHECK_FALSE(valid_metadata("M862.7 P1"));
+    CHECK_FALSE(valid_metadata("M104 S256"));
+    CHECK_FALSE(valid_metadata("M115 U9\nM75"));
+    CHECK_FALSE(valid_metadata("M862.3 PXL*11"));
+    CHECK_FALSE(valid_metadata("M862.6 P\"INDX lock\"; comment"));
+    CHECK_FALSE(valid_metadata("M115 U123456789012345678901234567890123456789012345678901234567890123456789012345"));
+}
+
+TEST_CASE("preflight binds answers to both the job and active decision") {
+    using namespace rme_preflight;
+    Request r { 48, 1, 1, Stage::update };
+    CHECK(r.accepts(48, "update", "continue"));
+    r.stage = Stage::fatal;
+    CHECK_FALSE(r.accepts(48, "fatal", "print"));
+    CHECK(r.accepts(48, "fatal", "abort"));
+    r.stage = Stage::warning;
+    CHECK(r.accepts(48, "warning", "print"));
+    CHECK_FALSE(r.accepts(49, "warning", "print"));
+    r.stage = Stage::bucket;
+    CHECK_FALSE(r.accepts(48, "warning", "print"));
+    CHECK(r.accepts(48, "bucket", "ignore"));
+    CHECK(r.accepts(48, "bucket", "empty"));
+    r.stage = Stage::parking;
+    CHECK(r.pending());
+    CHECK_FALSE(r.accepts(48, "parking", "done"));
+    r.stage = Stage::empty;
+    CHECK(r.accepts(48, "empty", "done"));
+    r.stage = Stage::cancelled;
+    CHECK_FALSE(r.pending());
+    CHECK_FALSE(r.accepts(48, "empty", "done"));
+}
 
 TEST_CASE("manual axes respect model ranges without trapping homed boundary positions") {
     using buddy::manual_motion_safety::axis_move_is_safe;

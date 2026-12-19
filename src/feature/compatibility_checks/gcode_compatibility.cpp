@@ -16,9 +16,7 @@
 #endif
 
 #include <option/has_tool_mapping.h>
-#if HAS_TOOL_MAPPING()
-    #include <tools_mapping.hpp>
-#endif
+#include <tools_mapping.hpp>
 
 #include <option/has_spool_join.h>
 #if HAS_SPOOL_JOIN()
@@ -30,6 +28,11 @@
 #include <option/has_ht_hotend.h>
 #if HAS_HT_HOTEND()
     #include <hotend_type.hpp>
+#endif
+
+#include <option/has_htcontroller.h>
+#if HAS_HTCONTROLLER()
+    #include <feature/chamber/chamber.hpp>
 #endif
 
 #include <option/has_anfc.h>
@@ -119,6 +122,16 @@ constinit const ChecksTraits<GeneralCheck>::Metadata ChecksTraits<GeneralCheck>:
                 .severity = HWCheckType::firmware,
                 .title = N_("Sliced for HT hotend"),
                 .description = N_("G-Code is sliced for the high-temperature hotend, which is not installed."),
+            },
+        },
+#endif
+#if HAS_HTCONTROLLER()
+        {
+            GeneralCheck::chamber_heater,
+            CheckMetadata {
+                .severity = HWCheckType::firmware,
+                .title = N_("Sliced for chamber heater"),
+                .description = N_("G-Code is sliced for the chamber heater, which is not available."),
             },
         },
 #endif
@@ -385,6 +398,12 @@ void CompatibilityReport::generate_without_toolmapping(const GCodeInfo &gcode_in
     }
 #endif
 
+#if HAS_HTCONTROLLER()
+    if (gcode_info.info().sliced_for_chamber_heater_ && !buddy::chamber().capabilities().heating) {
+        failed_general_checks.set(GeneralCheck::chamber_heater);
+    }
+#endif
+
     if (gcode_info.UsedExtrudersCount() > get_num_of_enabled_tools()) {
         failed_general_checks.set(GeneralCheck::not_enough_tools);
     }
@@ -394,6 +413,24 @@ void CompatibilityReport::generate_without_toolmapping(const GCodeInfo &gcode_in
         failed_general_checks.set(GeneralCheck::nozzle_cleaner_not_calibrated);
     }
 #endif
+}
+
+void CompatibilityReport::generate_for_preview() {
+#if HAS_TOOL_MAPPING()
+    if (GCodeInfo::getInstance().info().serial_mapped_review) {
+        generate_toolmapping_only({});
+        return;
+    }
+#endif
+    if (!GCodeInfo::getInstance().info().serial_without_mapping && tools_mapping::is_tool_mapping_possible()) {
+        generate_without_toolmapping();
+    } else {
+        generate_full({});
+    }
+    // Filament type has its own workflow in both print paths.
+    for (auto &checks : failed_virtual_tool_checks) {
+        checks.reset(VirtualToolCheck::filament_type);
+    }
 }
 
 void CompatibilityReport::generate_full(const ToolMappingArgs &args) {

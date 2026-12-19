@@ -1,6 +1,12 @@
-# Verified against Prusa's published release assets through 2026-11-17.
+# Verified against Prusa's published release assets through 2026-12-19.
 # Unknown versions fail closed until their supported machines are verified.
 SUPPORTED = {
+    "9.2.0": {
+        "coreone", "coreonel", "coreone_indx", "coreonel_indx", "mk4", "mk3.5",
+        "xl", "mini",
+        *("mini-en-" + x
+          for x in ("cs", "de", "es", "fr", "it", "pl", "ja", "uk"))
+    },
     "8.0.2": {
         "coreone", "coreonel", "coreone_indx", "mk4", "mk3.5", "xl", "mini",
         *("mini-en-" + x

@@ -3,6 +3,7 @@
 #include "phase_stepping.hpp"
 #include "calibration_config.hpp"
 #include "direct_hann_window.hpp"
+#include "find_peaks.hpp"
 #include "i18n.h"
 
 #include <bsod/bsod.h>
@@ -182,15 +183,6 @@ struct DftSweepResult {
     float x_for_index(int idx) const {
         return start_x + (end_x - start_x) * idx / (samples.size() - 1);
     }
-};
-
-// Maximum number of peaks to keep per harmonic in find_peaks. Keeping fewer
-// peaks reduces memory use and the O(N*M) anchor search in find_harmonic_peaks.
-static constexpr size_t max_peaks_per_harmonic = 4;
-
-struct SignalPeak {
-    size_t idx;
-    float prominence;
 };
 
 struct HarmonicPeak {
@@ -527,71 +519,6 @@ static std::array<DftSweepResult, 2> motor_speed_dft_sweep(SignalView signal,
         debug_assert(!res.samples.empty());
     }
     return result;
-}
-
-// Given a pair of random-access iterators to a container containing float, find
-// local peaks. Returns at most max_peaks_per_harmonic peaks sorted by
-// prominence (descending). Uses a two-pass approach to avoid O(N) auxiliary
-// arrays for left_min/right_min.
-template <typename It>
-stdext::inplace_vector<SignalPeak, max_peaks_per_harmonic> find_peaks(It begin, It end, float min_prominence) {
-    static_assert(std::is_same_v<typename std::iterator_traits<It>::value_type, float>);
-    static_assert(std::is_same_v<typename std::iterator_traits<It>::iterator_category, std::random_access_iterator_tag>);
-
-    const size_t signal_size = std::distance(begin, end);
-    auto signal_val = [begin](size_t i) { return *(begin + i); };
-
-    if (signal_size < 3) {
-        return {};
-    }
-
-    // Evaluate prominence as each local maximum is discovered. Re-scanning
-    // the short (normally 400-bin) response for its right minimum costs very
-    // little and, importantly, avoids another dynamically allocated candidate
-    // list while the captured accelerometer signals are resident.
-    float signal_max = signal_val(0);
-    float running_left_min = signal_val(0);
-    stdext::inplace_vector<SignalPeak, max_peaks_per_harmonic> peaks;
-
-    for (size_t i = 1; i < signal_size; i++) {
-        float val = signal_val(i);
-        signal_max = std::max(signal_max, val);
-        running_left_min = std::min(running_left_min, val);
-        if (i >= signal_size - 1 || val <= signal_val(i - 1) || val <= signal_val(i + 1)) {
-            continue;
-        }
-
-        float right_min = signal_val(i);
-        for (size_t right = i + 1; right < signal_size; ++right) {
-            right_min = std::min(right_min, signal_val(right));
-        }
-        float abs_prominence = val - std::min(running_left_min, right_min);
-        float prominence = abs_prominence / signal_max;
-
-        if (prominence < min_prominence) {
-            continue;
-        }
-
-        // Insert into bounded container, maintaining descending prominence order
-        auto ins_pos = std::upper_bound(peaks.begin(), peaks.end(), prominence,
-            [](float p, const SignalPeak &peak) { return p > peak.prominence; });
-        if (peaks.size() < max_peaks_per_harmonic) {
-            peaks.insert(ins_pos, SignalPeak { i, prominence });
-        } else if (ins_pos != peaks.begin()) {
-            // Better than the worst peak; drop the worst and insert
-            peaks.pop_back();
-            peaks.insert(ins_pos, SignalPeak { i, prominence });
-        }
-        // else: worse than all kept peaks, skip
-    }
-
-    if (peaks.empty()) {
-        // No prominent peak found; return the highest value as fallback
-        size_t max_idx = std::distance(begin, std::max_element(begin, end));
-        return { SignalPeak { max_idx, 1.f } };
-    }
-
-    return peaks;
 }
 
 // Detect a peak in each signal such that they are all harmonics of a common

@@ -1,3 +1,4 @@
+#include <feature/activity_tracker/activity_tracker.hpp>
 #include <leds/side_strip_handler.hpp>
 
 namespace leds {
@@ -25,3 +26,15 @@ uint8_t SideStripHandler::current_brightness() const {
 }
 
 } // namespace leds
+
+namespace buddy {
+
+ActivityTracker &ActivityTracker::instance() {
+    static ActivityTracker instance;
+    return instance;
+}
+
+void ActivityTracker::activity_ping() {
+}
+
+} // namespace buddy

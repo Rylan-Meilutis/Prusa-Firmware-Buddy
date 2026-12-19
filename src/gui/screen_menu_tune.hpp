@@ -4,12 +4,9 @@
 #pragma once
 
 #include "screen_menu.hpp"
-#include "MItem_hardware.hpp"
 #include "MItem_print.hpp"
 #include "MItem_tools.hpp"
-#include <gui/menu_item/menu_item_virtual_submenu.hpp>
 #include <gui/menu_item/menu_item_extensions/with_icon.hpp>
-#include "MItem_crash.hpp"
 #include "MItem_menus.hpp"
 #include "MItem_mmu.hpp"
 #include <device/board.h>
@@ -24,7 +21,7 @@
 #include <option/xbuddy_extension_variant.h>
 #include <option/has_chamber_filtration_api.h>
 #include <option/has_indx.h>
-#include <option/has_wastebin_fill_tracking.h>
+#include <option/has_wastebin_counter.h>
 #include <option/has_lights_menu.h>
 #include <option/has_side_leds.h>
 #include <option/has_leds.h>
@@ -53,7 +50,7 @@ using ScreenMenuTune__ = ScreenMenu<EFooter::On, MI_RETURN,
     MI_LIVE_ADJUST_Z, // position without loadcell
 #endif
     MI_M600,
-#if HAS_WASTEBIN_FILL_TRACKING()
+#if HAS_WASTEBIN_COUNTER()
     MI_WASTEBIN,
 #endif
 
@@ -86,43 +83,28 @@ using ScreenMenuTune__ = ScreenMenu<EFooter::On, MI_RETURN,
     MenuItemVirtualSubmenu<N_("Tool Mapping"), MI_LIVE_TOOL_MAPPING, GcodeToolIndex::count, MI_LIVE_TOOL_MAPPING::index>,
 #endif
 #if EXTRUDERS > 1
-    MenuItemVirtualSubmenu<N_("Flow Factors"), MI_FLOW_FACTOR, VirtualToolIndex::count, VirtualToolIndex::from_raw>,
+    MI_FLOW_FACTORS,
 #endif
 #if HAS_FILAMENT_SENSORS_MENU()
     MI_FILAMENT_SENSORS,
 #else
     MI_FILAMENT_SENSOR,
 #endif
-#if HAS_LOADCELL()
-    MI_STUCK_FILAMENT_DETECTION,
-    #if HAS_INDX()
-    MI_FILAMENT_MOVEMENT_DETECTION,
-    #endif
-#endif
 #if XL_ENCLOSURE_SUPPORT()
     MI_ENCLOSURE_ENABLE,
     MI_ENCLOSURE,
 #endif
-    MI_STEALTH_MODE,
     MI_INPUT_SHAPER,
-    MI_FAN_CHECK,
-    MI_GCODE_VERIFY,
-#if HAS_EMERGENCY_STOP()
-    MI_EMERGENCY_STOP_ENABLE,
-#endif
 #if HAS_MMU2()
     MI_MMU_CUTTER,
     MI_MMU_INVOKE_MAINTENANCE,
 #endif // HAS_MMU2()
-#if HAS_CRASH_DETECTION()
-    MI_CRASH_DETECTION,
-    MI_CRASH_SENSITIVITY_XY,
-#endif
     MI_USER_INTERFACE,
 #if HAS_LIGHTS_MENU()
     MI_LIGHTS,
 #endif
     MI_NETWORK,
+    MI_PRINTER_FUNCTIONS,
 #if DEVELOPMENT_ITEMS()
     MI_HARDWARE_TUNE,
 #endif

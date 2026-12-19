@@ -7,6 +7,7 @@ namespace rme_tool_review {
 enum class Phase : uint8_t { idle,
     loading,
     editing,
+    checking,
     submitted,
     complete,
     cancelled };
@@ -17,7 +18,7 @@ struct State {
     uint8_t generation = 0;
     Phase phase = Phase::idle;
     bool matches(uint32_t candidate) const { return id && id == candidate; }
-    bool active() const { return phase == Phase::loading || phase == Phase::editing || phase == Phase::submitted; }
+    bool active() const { return phase == Phase::loading || phase == Phase::editing || phase == Phase::checking || phase == Phase::submitted; }
     bool begin(uint32_t candidate) {
         if (!candidate || matches(candidate) || active()) {
             return false;
@@ -43,6 +44,8 @@ constexpr const char *name(Phase phase) {
         return "loading";
     case Phase::editing:
         return "editing";
+    case Phase::checking:
+        return "checking";
     case Phase::submitted:
         return "submitted";
     case Phase::complete:

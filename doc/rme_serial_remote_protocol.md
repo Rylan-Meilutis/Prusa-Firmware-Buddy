@@ -1,5 +1,54 @@
 # RME Out-of-Band Serial Control Protocol
 
+## Serial print checks
+
+9.2.0-RME advertises `preflight=1` in the live `RME_SESSION` on serial
+printers. `wastebin=1` means the printer also predicts bucket overflow.
+Keep the OctoPrint job on hold throughout. Do not send the file to inspect
+it. These commands transfer preview metadata only, not executable G-code:
+
+```text
+@RME PREFLIGHT BEGIN id=12 count=2 used=5 changes=275 mapping=1
+RME_PREFLIGHT id=12 state=loading next=0
+@RME PREFLIGHT LINE id=12 n=0 data=M862.4%20P9.2.0
+@RME PREFLIGHT LINE id=12 n=1 data=M862.1%20T2%20P0.4
+@RME PREFLIGHT SHOW id=12
+@RME PREFLIGHT QUERY id=12
+```
+
+Use a new positive 31-bit ID per job. `count` is the number of ordered
+declarations (0–200); `used` is a nonzero logical-tool bitmask (5 = T0 and
+T2), `changes` is an optional total transition count (0–65535), and
+`mapping=1` promises a native tool review before preparation. Send only
+M115 U and M862.1–M862.6 declarations, stripped of comments, numbering and
+checksums, up to 80 printable ASCII bytes each before percent encoding.
+Resume at `next` after a lost response; the trailing `ok` is not approval.
+
+For `RME_PREFLIGHT id=12 state=warning`, for example, respond with
+`@RME PREFLIGHT RESPOND id=12 stage=warning action=print`. Decisions are
+bound to the ID and current phase. An LCD response or higher priority
+dialog can supersede an in-flight web response. Use QUERY to reconcile.
+
+| State | Actions |
+| --- | --- |
+| update | continue (same informational timeout as media preview) |
+| warning, mapped_warning | print or abort |
+| fatal, mapped_fatal | abort only |
+| bucket | empty, print (keep monitoring), ignore (this print only) |
+| parking | wait for the printer to present the emptying prompt |
+| empty | done, after physically emptying the bucket |
+| ready | proceed with review or preparation |
+| cancelled | cancel the host job |
+
+After ready, use the same ID and `checked=1` on REVIEW BEGIN (if promised)
+and SESSION PREPARE. A web REVIEW SUBMIT can return a mapped compatibility
+prompt; wait for REVIEW submitted and COMMIT the same revision before
+PREPARE. The native mapper checks the user's LCD selection itself. Wait for
+PREPARE and RELEASE confirmations before releasing the file. Use
+`@RME PREFLIGHT CANCEL id=12` to abandon a pending check, also cancelling
+any active review. Do not fall back to an unchecked start after an error.
+Older firmware retains the unextended flow.
+
 ## Confirmed serial reprint
 
 The serial Finished/Canceled screen keeps Settings (filtration), Reprint and

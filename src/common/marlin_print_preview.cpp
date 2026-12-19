@@ -896,8 +896,12 @@ IPrintPreview::State PrintPreview::stateFromSelftestCheck() {
     return stateFromUpdateCheck();
 }
 
+bool PrintPreview::show_firmware_notice() {
+    return GCodeInfo::getInstance().info().new_firmware_available && config_store().hw_check_firmware.get() != HWCheckSeverity::Ignore;
+}
+
 IPrintPreview::State PrintPreview::stateFromUpdateCheck() {
-    if (GCodeInfo::getInstance().info().new_firmware_available && config_store().hw_check_firmware.get() != HWCheckSeverity::Ignore) {
+    if (show_firmware_notice()) {
         new_firmware_open_ms = ticks_ms();
         return State::new_firmware_available_wait_user;
     } else {
@@ -935,21 +939,7 @@ IPrintPreview::State PrintPreview::stateFromPrinterCheck() {
 #endif
 
     buddy::gcode_compatibility::CompatibilityReport report;
-    if (tools_mapping::is_tool_mapping_possible()) {
-        // Only check non-tool related things
-        // Tool checks will be handled on the tool mapping screen
-        report.generate_without_toolmapping();
-
-    } else {
-        // There will be no separate toolmapping screen,
-        // so show all problems, with the current toolmapping
-        report.generate_full({});
-    }
-
-    // Ignore wrong filament types here, they are handled separately in stateFromFilamentType
-    for (auto &vtd : report.failed_virtual_tool_checks) {
-        vtd.reset(buddy::gcode_compatibility::VirtualToolCheck::filament_type);
-    }
+    report.generate_for_preview();
 
     using Compatibility = buddy::compatibility_checks::CompatibilityLevel;
     switch (report.compatibility_level()) {

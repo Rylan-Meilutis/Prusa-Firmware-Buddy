@@ -40,6 +40,7 @@ static rme_tune::Delta tune_delta;
 #include <option/has_serial_print.h>
 #if HAS_SERIAL_PRINT()
     #include "serial_printing.hpp"
+    #include <rme_preflight.hpp>
 #endif
 #include "marlin_server.hpp"
 #include <common/marlin_server_types/fsm/filament_change_phases.hpp>
@@ -70,6 +71,9 @@ static rme_tune::Delta tune_delta;
 #include <adc.hpp>
 #include <cmath>
 #include <feature/chamber/chamber.hpp>
+#if XL_ENCLOSURE_SUPPORT()
+  #include <hw/xl/xl_enclosure.hpp>
+#endif
 #include <FreeRTOS.h>
 #include <option/has_side_leds.h>
 #if HAS_SIDE_LEDS()
@@ -111,6 +115,10 @@ static rme_tune::Delta tune_delta;
 #if __has_include(<option/has_wastebin_fill_tracking.h>)
   #include <option/has_wastebin_fill_tracking.h>
   #define RME_HAS_WASTEBIN_FILL_TRACKING() HAS_WASTEBIN_FILL_TRACKING()
+  #if RME_HAS_WASTEBIN_FILL_TRACKING()
+    #include <fsm/wastebin_emptying_phases.hpp>
+    #include <feature/wastebin_watcher/wastebin_watcher.hpp>
+  #endif
 #else
   #define RME_HAS_WASTEBIN_FILL_TRACKING() 0
 #endif
@@ -1153,7 +1161,7 @@ static bool handle_remote_stats_service(const std::string_view command) {
   SERIAL_ECHOPGM(" filtering_time_s=0");
 #endif
 #if RME_HAS_WASTEBIN_FILL_TRACKING()
-  SERIAL_ECHOPGM(" wastebin_pellets="); SERIAL_ECHO(odometer.get_nozzle_cleaner_pellets());
+  SERIAL_ECHOPGM(" wastebin_pellets="); SERIAL_ECHO(odometer.get_wastebin_droppings());
 #endif
   SERIAL_EOL();
 
@@ -1191,7 +1199,10 @@ static void report_remote_session() {
   SERIAL_ECHOPGM(" printer_state=");
   SERIAL_ECHO(serial_remote_control::printer_state_name());
 #if HAS_SERIAL_PRINT()
-  SERIAL_ECHOPGM(" serial_prepare=1 preparing=");
+  #if RME_HAS_WASTEBIN_FILL_TRACKING()
+  SERIAL_ECHOPGM(" wastebin=1");
+  #endif
+  SERIAL_ECHOPGM(" preflight=1 serial_prepare=1 preparing=");
   SERIAL_ECHO(marlin_server::serial_print_preparing() ? 1 : 0);
 #endif
   SERIAL_ECHOPGM(" pause_phase=");
@@ -1231,7 +1242,9 @@ static bool handle_remote_session_service(const std::string_view command) {
 #if HAS_SERIAL_PRINT()
   } else if (rme_protocol::action_is(action, "PREPARE") || rme_protocol::action_is(action, "RELEASE") || rme_protocol::action_is(action, "ABORT")) {
     const auto id = rme_protocol::unsigned_number(command, "id");
+    const auto checked = rme_protocol::value(command, "checked");
     const bool accepted = id && serial_remote_control::session_active()
+      && (!checked || (*checked == "1" && (rme_preflight::ready(*id) || marlin_server::serial_print_preparing())))
       && (rme_protocol::action_is(action, "PREPARE") ? marlin_server::serial_print_prepare(*id)
                              : marlin_server::serial_print_release_preparation(*id, rme_protocol::action_is(action, "ABORT")));
     if (!accepted) {
@@ -1264,11 +1277,7 @@ static bool handle_remote_session_service(const std::string_view command) {
 static rme_tool_review::State remote_review;
 
 static bool remote_review_in_front() {
-  return marlin_vars().peek_fsm_states([](const fsm::States &states) {
-    const auto top = states.get_top();
-    return top && top->fsm_type == ClientFSM::PrintPreview
-      && top->data.GetPhase() == std::to_underlying(PhasesPrintPreview::tools_mapping);
-  });
+  return marlin_server::is_current_phase(PhasesPrintPreview::tools_mapping, true);
 }
 
 static uint32_t remote_review_revision() {
@@ -1309,7 +1318,7 @@ static void report_remote_review() {
 }
 
 static void remote_review_close(rme_tool_review::Phase next) {
-  if (remote_review.phase == rme_tool_review::Phase::editing)
+  if (remote_review.phase == rme_tool_review::Phase::editing && marlin_server::is_current_phase(PhasesPrintPreview::tools_mapping, false))
     marlin_server::fsm_destroy(ClientFSM::PrintPreview);
   remote_review.phase = next;
   remote_review.revision = remote_review_revision();
@@ -1318,10 +1327,20 @@ static void remote_review_close(rme_tool_review::Phase next) {
 
 static void remote_review_tick() {
   if (!remote_review.active()) return;
-  if (!serial_remote_control::session_active() || !marlin_server::printer_idle() || marlin_server::serial_print_active()) {
+  if (!serial_remote_control::session_active() || printer_lock::locked() || !marlin_server::printer_idle() || marlin_server::serial_print_active()) {
     remote_review_close(rme_tool_review::Phase::cancelled);
     return;
   }
+  #if HAS_SERIAL_PRINT()
+  if (remote_review.phase == rme_tool_review::Phase::checking) {
+    if (rme_preflight::ready(remote_review.id)) {
+      remote_review_close(remote_review.revision == remote_review_revision() ? rme_tool_review::Phase::submitted : rme_tool_review::Phase::cancelled);
+    } else if (!rme_preflight::pending()) {
+      remote_review_close(rme_tool_review::Phase::cancelled);
+    }
+    return;
+  }
+  #endif
   if (remote_review.phase != rme_tool_review::Phase::editing || !remote_review_in_front()) return;
   const auto response = marlin_server::get_response_from_phase(PhasesPrintPreview::tools_mapping);
   if (response == Response::Print) remote_review_close(rme_tool_review::Phase::submitted);
@@ -1333,7 +1352,13 @@ static bool handle_remote_review_service(const std::string_view command) {
   if (!command.starts_with(prefix)) return false;
   const auto action = command.substr(prefix.size());
   const auto id = remote_number(command, "id");
-  if (rme_protocol::action_is(action, "QUERY")) { report_remote_review(); return true; }
+  if (rme_protocol::action_is(action, "QUERY")) {
+    #if HAS_SERIAL_PRINT()
+    rme_preflight::report_mapping_check();
+    #endif
+    report_remote_review();
+    return true;
+  }
   if (!id || *id <= 0 || *id > INT32_MAX || !serial_remote_control::session_active()) {
     SERIAL_ECHOLNPGM("echo:RME_ERROR workflow=tool_review code=invalid_id_or_session");
     return true;
@@ -1361,13 +1386,23 @@ static bool handle_remote_review_service(const std::string_view command) {
     }
     // A previous result screen must not block every subsequent print review.
     // This only dismisses terminal print FSMs; safety dialogs remain blocking.
+    #if HAS_SERIAL_PRINT()
+    const auto checked = rme_protocol::value(command, "checked");
+    if ((checked && *checked != "1") || ((checked || rme_preflight::pending()) && !rme_preflight::ready(*id))) {
+      SERIAL_ECHOLNPGM("echo:RME_ERROR workflow=tool_review code=preflight_required");
+      return true;
+    }
+    #endif
     marlin_server::dismiss_print_result();
-    const bool has_fsm = marlin_vars().peek_fsm_states([](const fsm::States &states) { return bool(states.get_top()); });
+    const bool has_fsm = marlin_server::has_open_fsm();
     if (printer_lock::locked() || !marlin_server::printer_idle() || marlin_server::serial_print_active() || has_fsm || !remote_review.begin(*id)) {
       SERIAL_ECHOLNPGM("echo:RME_ERROR workflow=tool_review code=printer_busy");
       return true;
     }
-    GCodeInfo::getInstance().reset_info();
+    #if HAS_SERIAL_PRINT()
+    if (!rme_preflight::ready(*id))
+    #endif
+      GCodeInfo::getInstance().reset_info();
     if (mapping) {
       for (uint8_t i = 0; i < GcodeToolIndex::count; ++i)
         tool_mapper.set_mapping(i, (*mapping)[i * 2] - '0');
@@ -1376,6 +1411,9 @@ static bool handle_remote_review_service(const std::string_view command) {
     spool_join.reset();
   } else if (!remote_review.matches(*id)) {
     SERIAL_ECHOLNPGM("echo:RME_ERROR workflow=tool_review code=stale_id");
+    return true;
+  } else if (!rme_protocol::action_is(action, "CANCEL") && (printer_lock::locked() || !marlin_server::printer_idle() || marlin_server::serial_print_active())) {
+    SERIAL_ECHOLNPGM("echo:RME_ERROR workflow=tool_review code=printer_busy");
     return true;
   } else if (rme_protocol::action_is(action, "TOOL") && remote_review.phase == rme_tool_review::Phase::loading) {
     const auto logical = remote_number(command, "logical");
@@ -1386,22 +1424,41 @@ static bool handle_remote_review_service(const std::string_view command) {
     }
     GCodeInfo::getInstance().set_serial_review_tool(GcodeToolIndex::from_raw(*logical), *material);
     remote_review.used |= uint8_t(1u << *logical);
-  } else if (rme_protocol::action_is(action, "SHOW") && remote_review.phase == rme_tool_review::Phase::loading && remote_review.used) {
+  } else if (rme_protocol::action_is(action, "SHOW") && remote_review.phase == rme_tool_review::Phase::loading && remote_review.used && !marlin_server::has_open_fsm()) {
     remote_review.phase = rme_tool_review::Phase::editing;
     marlin_server::fsm_create(PhasesPrintPreview::tools_mapping, { 1, ++remote_review.generation, 0, 0 });
   } else if (rme_protocol::action_is(action, "SUBMIT") && remote_review.phase == rme_tool_review::Phase::editing && remote_review_in_front()) {
+    // Consume an LCD decision queued before a simultaneous web submit.
+    remote_review_tick();
+    if (remote_review.phase != rme_tool_review::Phase::editing) return true;
+    #if HAS_SERIAL_PRINT()
+    // LCD Print already ran gui_confirm_all_incompatibilities. A web
+    // selection must pass the same tool-specific report before submission.
+    if (rme_preflight::ready(*id)) {
+      marlin_server::fsm_destroy(ClientFSM::PrintPreview);
+      remote_review.phase = rme_tool_review::Phase::checking;
+      remote_review.revision = remote_review_revision();
+      if (rme_preflight::check_mapping(*id)) {
+        report_remote_review();
+        return true;
+      }
+    }
+    #endif
     remote_review_close(rme_tool_review::Phase::submitted);
     return true;
   } else if (rme_protocol::action_is(action, "COMMIT")) {
     if (remote_review.phase == rme_tool_review::Phase::complete) { report_remote_review(); return true; }
-    const bool has_fsm = marlin_vars().peek_fsm_states([](const fsm::States &states) { return bool(states.get_top()); });
+    const bool has_fsm = marlin_server::has_open_fsm();
     const auto revision = rme_protocol::unsigned_number(command, "revision");
     if (has_fsm || !revision || !remote_review.commit(*id, *revision, remote_review_revision())) {
       SERIAL_ECHOLNPGM("echo:RME_ERROR workflow=tool_review code=stale_revision");
       report_remote_review();
       return true;
     }
-  } else if (rme_protocol::action_is(action, "REJECT") && remote_review.phase == rme_tool_review::Phase::submitted) {
+    #if HAS_SERIAL_PRINT()
+    rme_preflight::mapping_committed(*id);
+    #endif
+  } else if (rme_protocol::action_is(action, "REJECT") && remote_review.phase == rme_tool_review::Phase::submitted && !marlin_server::has_open_fsm()) {
     remote_review.phase = rme_tool_review::Phase::editing;
     marlin_server::fsm_create(PhasesPrintPreview::tools_mapping, { 2, ++remote_review.generation, 0, 0 });
   } else if (rme_protocol::action_is(action, "CANCEL") && remote_review.active()) {
@@ -1718,6 +1775,27 @@ static bool handle_remote_tune_service(const std::string_view command) {
   rme_tune_field("speed", marlin_vars().print_speed.get());
   rme_report_fan_state();
   rme_report_sensor_state();
+  #if RME_HAS_WASTEBIN_FILL_TRACKING()
+  const auto &bucket = WastebinWatcher::instance();
+  // 9.2 counts volume in pellet equivalents, including fractional deposits.
+  rme_tune_field("bucket_tenths", static_cast<uint32_t>(std::clamp(bucket.fill_level(), 0.f, 1'000'000.f) * 10.f + .5f));
+  rme_tune_field("bucket_capacity", bucket.capacity());
+  rme_tune_field("bucket_threshold", bucket.pause_threshold());
+  #endif
+  #if XL_ENCLOSURE_SUPPORT()
+  const auto enclosure = xl_enclosure.fan_target_pwm();
+  rme_tune_field("enclosure_min_pwm", xl_enclosure.is_enabled() ? (enclosure ? int(enclosure->value) : -1) : -2);
+  #endif
+  #if HAS_HTCONTROLLER()
+  const auto &chamber = buddy::chamber();
+  const bool installed = chamber.backend() == buddy::Chamber::Backend::htcontroller;
+  const auto heater_fans = chamber.heater_fan_pwm();
+  rme_tune_field("chamber_heater", installed ? 1 : 0);
+  rme_tune_field("heater_held", chamber.heater_held() ? 1 : 0);
+  rme_tune_field("heater_fault", chamber.heater_fault_reported() ? 1 : 0);
+  rme_tune_field("heater_fan_pwm", installed ? (heater_fans ? int(heater_fans->value) : -1) : -2);
+  rme_tune_field("chamber_limit", int(chamber.capabilities().max_temp.value_or(0)));
+  #endif
   rme_tune_field("progress_percent", marlin_vars().sd_percent_done.get());
   rme_tune_field("progress_remaining", marlin_vars().time_to_end.get());
   #if HAS_SERIAL_PRINT()
@@ -1935,6 +2013,13 @@ static bool handle_remote_service_frame(const char *raw_command) {
       || handle_remote_manufacturer_service(command)
       || handle_remote_machine_service(command)
       || handle_remote_stats_service(command)
+      #if HAS_SERIAL_PRINT()
+        #if HAS_TOOL_MAPPING() && HAS_SPOOL_JOIN()
+      || rme_preflight::handle(command, remote_review.active())
+        #else
+      || rme_preflight::handle(command, false)
+        #endif
+      #endif
       #if HAS_TOOL_MAPPING() && HAS_SPOOL_JOIN()
       || handle_remote_review_service(command)
       #endif
@@ -1961,6 +2046,21 @@ static void report_service_queue_status() {
     const auto top = states.get_top();
     if (!top) return;
     const uint8_t raw_phase = top->data.GetPhase();
+#if RME_HAS_WASTEBIN_FILL_TRACKING()
+    if (top->fsm_type == ClientFSM::WastebinEmptying) {
+      workflow = "waste_bin";
+      state = "active";
+      switch (static_cast<PhaseWastebinEmptying>(raw_phase)) {
+        case PhaseWastebinEmptying::prompt_full: phase = "full"; state = "waiting"; break;
+        case PhaseWastebinEmptying::prompt_empty: phase = "empty"; state = "waiting"; break;
+        case PhaseWastebinEmptying::raising_bed: phase = "raising_bed"; break;
+        case PhaseWastebinEmptying::heating: phase = "heating"; break;
+        case PhaseWastebinEmptying::purging: phase = "purging"; break;
+        case PhaseWastebinEmptying::returning: phase = "returning"; break;
+        default: phase = "parking"; break;
+      }
+    }
+#endif
 #if HAS_TOOL_MAPPING() && HAS_SPOOL_JOIN()
     if (remote_review.phase == rme_tool_review::Phase::editing && top->fsm_type == ClientFSM::PrintPreview) {
       workflow = "tool_mapping";
@@ -2048,6 +2148,12 @@ static bool handle_dialog_service_response(const char *command) {
     return true;
   }
   if (!gcode && strncmp(options, "RESPOND ", 8) == 0) options += 8;
+  #if HAS_SERIAL_PRINT()
+  if (rme_preflight::owns_top()) {
+    SERIAL_ECHOLNPGM("echo:RME_ERROR workflow=dialog code=use_preflight");
+    return true;
+  }
+  #endif
 
   if (!gcode && *options == '\0') {
     return false;
@@ -2098,7 +2204,7 @@ static bool handle_dialog_service_response(const char *command) {
     };
   });
 
-  if (!encoded_response) {
+  if (!encoded_response || !marlin_server::is_current_phase(encoded_response->fsm_and_phase, true)) {
     SERIAL_ECHOLNPGM("echo:M876 response ignored: no matching active dialog action");
     return true;
   }
@@ -2157,6 +2263,9 @@ void GCodeQueue::get_serial_commands() {
   if (!serial_drain_guard) return;
 
   buddy_rme_firmware_service_tick();
+  #if HAS_SERIAL_PRINT()
+    rme_preflight::tick();
+  #endif
   #if HAS_TOOL_MAPPING() && HAS_SPOOL_JOIN()
     remote_review_tick();
   #endif
@@ -2231,7 +2340,7 @@ void GCodeQueue::get_serial_commands() {
 
         if (npos) {
 
-          bool M110 = strstr_P(command, PSTR("M110")) != nullptr;
+          bool M110 = !rme_protocol::is_service_frame(command) && strstr_P(command, PSTR("M110")) != nullptr;
 
           if (M110) {
             char* n2pos = strchr(command + 4, 'N');
@@ -2246,7 +2355,8 @@ void GCodeQueue::get_serial_commands() {
           // lost among asynchronous status/action messages.
           char *apos = strrchr(command, '*');
           if (apos) {
-            uint8_t checksum = 0, count = uint8_t(apos - command);
+            uint8_t checksum = 0;
+            size_t count = apos - command;
             while (count) checksum ^= command[--count];
             if (strtol(apos + 1, nullptr, 10) != checksum)
               return gcode_line_error(PSTR(MSG_ERR_CHECKSUM_MISMATCH), i);
@@ -2343,6 +2453,12 @@ void GCodeQueue::get_serial_commands() {
         // @RME frames are an out-of-band serial control protocol. They retain
         // the host's line/checksum accounting but never enter the print G-code
         // FIFO or manipulate screen objects from Marlin's serial task.
+        if (line_too_long && rme_protocol::is_service_frame(command)) {
+          // Never act on a partial service frame, especially preview metadata.
+          SERIAL_ECHOLNPGM("echo:RME_ERROR code=frame_too_long");
+          SERIAL_ECHOLNPGM(MSG_OK);
+          return;
+        }
         if (handle_remote_service_frame(command)) {
           SERIAL_ECHOLNPGM(MSG_OK);
           // A host may pipeline the whole connection handshake without
@@ -2422,7 +2538,8 @@ void GCodeQueue::get_serial_commands() {
         serial_line_state[i] = LineState::comment;
       }
       else if (serial_count[i] >= static_cast<int>(rme_serial_line_size - 1)
-        || (serial_count[i] >= MAX_CMD_SIZE - 1 && strncmp(serial_line_buffer[i], "@RME ", 5) != 0)) {
+        || (serial_count[i] >= MAX_CMD_SIZE - 1
+          && !rme_protocol::is_service_frame({ serial_line_buffer[i], static_cast<size_t>(serial_count[i]) }))) {
         // Keep fetching, but ignore normal characters beyond the max length
         // The cropped command will be injected when EOL is reached
         serial_line_state[i] = LineState::too_long;

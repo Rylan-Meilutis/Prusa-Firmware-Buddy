@@ -948,13 +948,32 @@ enum class RefineResult {
   success,
   hard_fail, ///< Failed hard, cannot recover
   refine_fail, ///< Failed to refine, but could potentially continue unrefined
-  calibrate_from_menu, ///< Needs calibration but cannot do it en-situ. The user needs to abort/ignroe and do it from the calibrations menu.
+  calibration_disallowed, ///< Needs calibration, but the homing is not allowed to calibrate without asking the user
 };
 
+/// Calibrate the home origin, re-homing and retrying on failure
+/// @warning Must be called *at* home position
+static RefineResult corexy_calibrate_origin_with_retries(float xy_mm_s) {
+  for (uint8_t retry = 0; retry < PRECISE_HOMING_COREXY_RETRIES; retry++) {
+    if (planner.draining()) {
+      return RefineResult::hard_fail;
+    }
+
+    if (corexy_home_refine(xy_mm_s, CoreXYCalibrationMode::force)) {
+      return RefineResult::success;
+    }
+
+    // Always re-home to ensure we are in the right position
+    if (!corexy_rehome_xy(xy_mm_s)) {
+      return RefineResult::hard_fail;
+    }
+  }
+  return RefineResult::refine_fail;
+}
+
 RefineResult corexy_calibrate_homing_during_G28(float xy_mm_s, const G28Flags &flags) {
-  // We cannot calibrate -> this are bad, abort
   if (!flags.can_calibrate) {
-    return RefineResult::calibrate_from_menu;
+    return RefineResult::calibration_disallowed;
   }
 
 #if HAS_SWITCHABLE_HOMING_CALIBRATION()
@@ -1003,31 +1022,31 @@ RefineResult corexy_calibrate_homing_during_G28(float xy_mm_s, const G28Flags &f
   PrintStatusMessageGuard status_guard;
   status_guard.update<PrintStatusMessage::recalibrating_home>({});
 
+  RefineResult result = RefineResult::refine_fail;
 #if HAS_TRINAMIC && defined(XY_HOMING_MEASURE_SENS_MIN)
-  // Try calibrating motor sensitivity before calibration
-  if (!corexy_sens_calibrate(xy_mm_s)) {
-    return RefineResult::hard_fail;
-  }
-
-  // After calibrating sensitivity, we need to rehome
-  if (!corexy_rehome_xy(xy_mm_s)) {
-    return RefineResult::hard_fail;
-  }
-#endif
-
-  for (uint8_t retry = 0; retry < PRECISE_HOMING_COREXY_RETRIES; retry++) {
-    if (planner.draining()) {
+  // The first current whose origin calibration passes wins: a higher one is only tried when the
+  // lower one fails, see corexy_measure_currents()
+  for (const uint16_t current : corexy_measure_currents()) {
+    if (!corexy_sens_calibrate(xy_mm_s, current)) {
       return RefineResult::hard_fail;
     }
 
-    if (corexy_home_refine(xy_mm_s, CoreXYCalibrationMode::force)) {
-      return RefineResult::success;
-    }
-
-    // Always re-home to ensure we are in the right position
+    // After calibrating sensitivity, we need to rehome
     if (!corexy_rehome_xy(xy_mm_s)) {
       return RefineResult::hard_fail;
     }
+
+    result = corexy_calibrate_origin_with_retries(xy_mm_s);
+    if (result != RefineResult::refine_fail) {
+      break;
+    }
+  }
+#else
+  result = corexy_calibrate_origin_with_retries(xy_mm_s);
+#endif
+
+  if (result != RefineResult::refine_fail) {
+    return result;
   }
 
   // If recalibration was attempted and failed, clear the old (now known-invalid) calibration data.
@@ -1096,7 +1115,9 @@ RefineResult corexy_refine_during_G28_once(float fr_mm_s, const G28Flags &flags)
   return corexy_calibrate_homing_during_G28(fr_mm_s, flags);
 }
 
-bool corexy_refine_during_G28(float fr_mm_s, const G28Flags &flags) {
+bool corexy_refine_during_G28(float fr_mm_s, const G28Flags &requested_flags) {
+  // The user can allow the calibration from the prompt
+  G28Flags flags = requested_flags;
   RefineResult result;
   while (true) {
     result = corexy_refine_during_G28_once(fr_mm_s, flags);
@@ -1112,7 +1133,7 @@ bool corexy_refine_during_G28(float fr_mm_s, const G28Flags &flags) {
         return false;
 
       case RefineResult::refine_fail:
-      case RefineResult::calibrate_from_menu:
+      case RefineResult::calibration_disallowed:
         break;
     }
 
@@ -1121,9 +1142,22 @@ bool corexy_refine_during_G28(float fr_mm_s, const G28Flags &flags) {
       return false;
     }
 
-    const auto warning_type = (result == RefineResult::calibrate_from_menu) ? WarningType::HomingCalibrationFromMenuNeeded : WarningType::HomingRefinementFailed;
+    const WarningType warning_type = [&] {
+      if (result != RefineResult::calibration_disallowed) {
+        return WarningType::HomingRefinementFailed;
+      }
+      // Calibrating during a print would shift the home position against the already printed layers.
+      // A USB-streamed print counts as a print only when it runs with the serial printing screen.
+      return marlin_server::is_printing() ? WarningType::HomingCalibrationFromMenuNeeded : WarningType::HomingCalibrationInPlaceNeeded;
+    }();
     const auto prompt_result = marlin_server::prompt_warning(warning_type);
     switch(prompt_result) {
+
+    case Response::Calibrate:
+      flags.can_calibrate = true;
+      // The user asked for it, calibrate even if automatic recalibration is disabled
+      flags.force_calibrate = true;
+      continue;
 
     case Response::Retry:
       continue;

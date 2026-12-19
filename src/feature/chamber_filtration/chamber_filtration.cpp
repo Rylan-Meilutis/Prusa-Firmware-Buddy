@@ -18,6 +18,8 @@
     #include <xl_enclosure.hpp>
 #endif
 
+#include <feature/chamber/chamber.hpp>
+
 namespace buddy {
 
 ChamberFiltration &chamber_filtration() {
@@ -113,6 +115,10 @@ void ChamberFiltration::step() {
         return;
     }
 
+    // The filtration fan would blow out the warm air the chamber waits for.
+    // Asked before taking the lock, the chamber has a lock of its own.
+    const bool filtration_allowed = !chamber().heating_requested();
+
     std::lock_guard _lg(mutex_);
     const auto previous_output_pwm = output_pwm_;
 
@@ -121,6 +127,7 @@ void ChamberFiltration::step() {
         unaccounted_filter_time_used_start_s_ = 0;
         output_pwm_ = {};
         last_filtration_need_s_ = std::nullopt;
+        filtered_job_id_.reset();
         needs_filtration_.reset();
         is_printing_prev_ = false;
         if (previous_output_pwm.value != 0) {
@@ -131,7 +138,17 @@ void ChamberFiltration::step() {
 
     const auto print_state = marlin_vars().print_state.get();
     const bool print_state_active = marlin_server::is_filtration_job_active(print_state);
-    const bool required = needs_filtration();
+    const auto job_id = marlin_vars().job_id.get();
+    const bool hot_nozzle_needs_filtration = needs_filtration();
+    // Keep filtering through pauses and INDX changes, but not across jobs.
+    if (!print_state_active || needs_filtration_override_ == Tristate::no) {
+        filtered_job_id_.reset();
+    } else if (hot_nozzle_needs_filtration) {
+        filtered_job_id_ = job_id;
+    } else if (filtered_job_id_ != job_id) {
+        filtered_job_id_.reset();
+    }
+    const bool required = hot_nozzle_needs_filtration || filtered_job_id_.has_value();
     if (print_state_active && !is_printing_prev_) {
         needs_filtration_.reset();
         last_filtration_need_s_.reset();
@@ -173,6 +190,11 @@ void ChamberFiltration::step() {
     } else {
         output_pwm_ = {};
         last_filtration_need_s_ = std::nullopt;
+    }
+
+    // The need is still recorded above, so the post print filtration runs once the chamber no longer asks for heat
+    if (!filtration_allowed) {
+        output_pwm_ = {};
     }
 
     // If output_pwm > 0, track filter usage

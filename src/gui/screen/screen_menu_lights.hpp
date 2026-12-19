@@ -6,6 +6,7 @@
 #include <basic_screen_menu.hpp>
 #include <option/has_leds.h>
 #include <option/has_side_leds.h>
+#include <option/has_light_dimming.h>
 #include <option/has_toolchanger.h>
 
 using ScreenMenuLightsBase = BasicScreenMenu<
@@ -27,8 +28,16 @@ using ScreenMenuLightsBase = BasicScreenMenu<
     MI_SIDE_LEDS_OFF_TIMEOUT,
     MI_POST_PRINT_LED_HOLD,
     MI_SIDE_LEDS_MAX_BRIGTHNESS,
-    MI_SIDE_LEDS_DIMMING_ENABLE,
-    MI_SIDE_LEDS_DIMMED_BRIGTHNESS,
+#endif
+#if HAS_LIGHT_DIMMING()
+    MI_LIGHTS_DIMMING_MODE,
+    MI_LIGHTS_DIMMED_BRIGHTNESS,
+#endif
+#if HAS_LEDS()
+    MI_LCD_BRIGHTNESS,
+#endif
+#if HAS_LIGHT_DIMMING()
+    MI_LCD_DIMMING_ENABLE,
 #endif
 #if HAS_I2C_EXPANDER() && BOARD_IS_XBUDDY()
     MI_EXTERNAL_LIGHT_BAR,

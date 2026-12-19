@@ -26,6 +26,14 @@ class ToolReview(unittest.TestCase):
 #include <string_view>
 #include <rme_protocol_parser.hpp>
 #include <rme_tool_review.hpp>
+#define HAS_SERIAL_PRINT() 1
+namespace rme_preflight {
+bool pending(){return false;}
+bool ready(uint32_t){return false;}
+void mapping_committed(uint32_t){}
+bool check_mapping(uint32_t){return false;}
+void report_mapping_check(){}
+}
 namespace std { template<class E> constexpr auto to_underlying(E e) { return static_cast<int>(e); } }
 std::ostringstream serial;
 #define SERIAL_ECHOPGM(x) serial << x
@@ -48,6 +56,8 @@ Vars &marlin_vars() {return vars;}
 namespace printer_lock { bool locked() {return ::locked;} }
 namespace serial_remote_control { bool session_active() {return session;} }
 namespace marlin_server {
+bool has_open_fsm(){return top.has_value();}
+bool is_current_phase(PhasesPrintPreview,bool) {return top && top->fsm_type==ClientFSM::PrintPreview;}
 bool dismiss_print_result() {return false;} // Production policy is exercised in test_serial_preparation.
 bool printer_idle() {return idle;}
 bool serial_print_active() {return printing;}
@@ -124,6 +134,11 @@ int main() {
  session=true; begin(4); ::idle=false; remote_review_tick(); assert(remote_review.phase==cancelled && !top);
  ::idle=true; begin(5); command("@RME REVIEW CANCEL id=5");
  assert(remote_review.phase==cancelled && !top);
+ begin(6); response=Response::Abort; command("@RME REVIEW SUBMIT id=6");
+ assert(remote_review.phase==cancelled && !top); // A queued LCD Abort wins.
+ begin(7); locked=true; command("@RME REVIEW SUBMIT id=7");
+ assert(remote_review.phase==editing && top);
+ remote_review_tick(); assert(remote_review.phase==cancelled && !top);
  assert(sizeof(remote_review)<=16); // Keep the INDX SRAM floor intact.
 }
 ''')

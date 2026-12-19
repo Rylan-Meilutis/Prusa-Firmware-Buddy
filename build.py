@@ -51,6 +51,7 @@ RELEASE_PRESETS = [
     "coreone",
     "coreone_indx",
     "coreonel",
+    "coreonel_indx",
     "mini",
     *MINI_LANGUAGE_PRESETS,
     "mk4",
@@ -854,7 +855,7 @@ def check_indx_runtime_memory(symbol_table: str) -> int:
 
 
 def validate_runtime_memory(job: BuildJob) -> None:
-    if job.preset != "coreone_indx":
+    if job.preset not in ("coreone_indx", "coreonel_indx"):
         return
     arm_size = find_arm_size()
     if arm_size is None:

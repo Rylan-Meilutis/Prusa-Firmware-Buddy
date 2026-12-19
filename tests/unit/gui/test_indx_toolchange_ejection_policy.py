@@ -31,7 +31,7 @@ class IndxToolchangeEjectionPolicyTests(unittest.TestCase):
 #define HAS_WASTEBIN_FILL_TRACKING() 1
 #define X_WASTEBIN_SAFE_POINT 0
 #define Y_WASTEBIN_SAFE_POINT 0
-int command_s, calls, pellets, skipped;
+int command_s, calls, pellets, skipped, changes, checks;
 bool command_force, printing, maintenance, purge_context, fail_next, drain;
 std::optional<uint8_t> selected;
 struct Position { float x=100, y=100; } current_position;
@@ -68,6 +68,7 @@ constexpr int externally_invocable_count=8;
 bool load_and_execute(Sequence s) {
     if (s==Sequence::eject_blob) ++calls;
     if (fail_next || drain) { fail_next=false; return false; }
+    if (s==Sequence::eject_blob) ++pellets; // account_sequence after motion
     if (s==Sequence::enter_cleaner) current_position={100,100};
     if (s==Sequence::exit_cleaner) current_position={-100,-100};
     return true;
@@ -75,7 +76,8 @@ bool load_and_execute(Sequence s) {
 }
 struct WastebinWatcher {
     static WastebinWatcher &instance() { static WastebinWatcher w; return w; }
-    void account_ejected_pellet() { ++pellets; }
+    void account_toolchange() { ++changes; }
+    void react_if_full() { ++checks; }
 };
 #define SERIAL_ECHOLNPGM(...) (++skipped)
 #define log_warning(...) ((void)0)
@@ -86,16 +88,18 @@ void run(int s, bool force=false) {
 }
 void reset(bool entry_only=true) {
     drain=fail_next=maintenance=false; printing=true; selected=0;
-    run(91); calls=pellets=skipped=0;
+    run(91); calls=pellets=skipped=changes=checks=0;
     config.indx_entry_only_pellet_ejection.value=entry_only;
 }
 int main() {
     reset(false); // Missing/new persistent setting preserves all old ejections.
     run(90); run(1); run(30); run(1); run(30); run(91);
     assert(calls==2 && pellets==2 && skipped==0 && !purge_context);
+    assert(changes==2 && checks==6);
     reset();
     run(90); run(1); run(30); run(1); run(30);
     assert(calls==1 && pellets==1 && skipped==1 && purge_context);
+    assert(changes==1 && checks==4);
     run(91); assert(!purge_context && current_position.x<0);
     reset(); // Standalone/manual ejections never opt into omission.
     run(30); run(30); assert(calls==2 && skipped==0);
@@ -111,6 +115,7 @@ int main() {
     reset(); // A failed first ejection cannot qualify a subsequent skip.
     run(90); fail_next=true; run(30); run(30);
     assert(calls==2 && pellets==1 && skipped==0);
+    assert(changes==1 && checks==2);
     reset(); // Explicit recovery override always runs.
     run(90); run(30); run(30,true); run(30);
     assert(calls==3 && skipped==0);
@@ -162,7 +167,9 @@ int main() {
         self.assertIn(
             'StoreItem<bool, false, ItemFlag::features, journal::hash("INDX entry only pellet eject")>',
             store)
-        menu = (ROOT / "src/gui/screen_menu_hardware.hpp").read_text()
+        menu = (
+            ROOT /
+            "src/gui/screen/screen_menu_printer_functions.hpp").read_text()
         self.assertIn('#if HAS_INDX()\n    MI_INDX_PELLET_EJECTION,\n#endif',
                       menu)
         impl = (ROOT / "src/gui/MItem_hardware.cpp").read_text()

@@ -1,4 +1,5 @@
 #include <serial_printing.hpp>
+#include <rme_preflight.hpp>
 #include <state/printer_state.hpp>
 #include <option/developer_mode.h>
 #include <config_store/store_instance.hpp>
@@ -1086,6 +1087,10 @@ bool SerialPrinting::serial_command_hook(const char *command) {
     }
 
     if (print_start_gcode(command) || octoprint_status_print_start(command)) {
+        // Progress plugins may send M73/M117 while the host holds the file.
+        if (rme_preflight::pending()) {
+            return true;
+        }
         // When a host streams startup G-code, blocking heater waits such as M109 or M190 can be in progress
         // before M75/M73 arrives. That is still a serial print start, not an unrelated busy state.
         if (!printer_state::remote_print_ready(true)) {

@@ -24,13 +24,29 @@ uint32_t ticks_ms() {return 1000;}
 int32_t ticks_diff(uint32_t a,uint32_t b) {return int32_t(a-b);}
 bool printing=false;
 bool print_active_for_leds() {return printing;}
+bool dim=true;
+struct LEDManager {
+ static LEDManager instance(){return {};}
+ bool get_lcd_dimming_enabled(){return dim;}
+};
+namespace buddy {
+enum class DimmingMode {always,never};
+enum class DimDuringAlerts {no};
+struct LightDimmer {
+ static LightDimmer &instance(){static LightDimmer d;return d;}
+ DimmingMode get_mode(){return DimmingMode::always;}
+ uint8_t brightness(uint8_t,DimDuringAlerts){return 51;}
+};
+}
 ''' + fixture.function(source,
                        "static LightState light_state_for_strip_state(") +
             fixture.function(
                 source,
                 "static LightState screen_light_state_for_strip_state(") +
             fixture.function(source,
-                             "static uint8_t packed_screen_brightness(") + r'''
+                             "static uint8_t packed_screen_brightness(") +
+            fixture.function(
+                source, "static uint8_t effective_screen_brightness(") + r'''
 struct SideStripHandler {
  mutable std::mutex mutex;
  SideStripState state=SideStripState::unknown;
@@ -52,7 +68,9 @@ int main() {
  lcd.resolved_light_state=LightState::idle;
  assert(lcd.current_screen_brightness()==10);
  lcd.state=SideStripState::off; assert(lcd.current_screen_brightness()==0);
+ dim=false; assert(lcd.current_screen_brightness()==100); dim=true;
  lcd.state=SideStripState::unknown; printing=true;
+ assert(lcd.current_screen_brightness()==20);
  lcd.print_screen_brightness_overridden=true;
  assert(lcd.current_screen_brightness()==35);
  lcd.print_screen_brightness_override=0; assert(lcd.current_screen_brightness()==0);
@@ -74,6 +92,7 @@ int main() {
 #include <cstdint>
 #include <cassert>
 #define HAS_SIDE_LEDS() 0
+#define HAS_LIGHT_DIMMING() 0
 enum class WarningType : uint8_t {NozzleTimeout,HeatersTimeout,HotendFanError};
 enum class ClientFSM {Printing,Serial_printing,Warning,Workflow,_count};
 namespace fsm {
@@ -116,7 +135,7 @@ struct LEDManager {
  bool lcd_brightness_wake_from_print_override=false,print_screen_brightness_overridden=false;
  uint32_t startup_activity_started_ms=0,lcd_brightness_wake_until_ms=0;
  uint8_t print_screen_brightness_override=100,lcd_brightness_wake_percent=100,brightness=0;
- void set_lcd_brightness(uint8_t value) {brightness=value;}
+ void apply_lcd_brightness(uint8_t value) {brightness=value;}
  void update_lcd_brightness();
  bool wake_lcd_from_dim_idle();
 };

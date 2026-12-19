@@ -67,7 +67,13 @@ struct Screens {
  static Screens *Access() { static Screens s; return &s; }
  void Close();
 };
+namespace storage {
+ enum class Type {usb,flash};
+ Type type(const char *root) {return std::strcmp(root,"/usb")==0 ? Type::usb : Type::flash;}
+}
 struct WindowFileBrowser {
+ const char *root="/usb";
+ const char *get_root() const {return root;}
  int cleared=0, saved=0, written=12;
  void SaveTopSFN() { ++saved; }
  void save_top_canonical() { ++saved; }
@@ -141,6 +147,10 @@ int main() {
   screen->windowEvent(nullptr, GUI_event_t::CHILD_CLICK, nullptr);
   assert(screen->closed==1 && screen->browser().cleared==1);
   GuiMediaEventsHandler::state=MediaState_t::removed;
+  screen->browser().root="/flash";
+  screen->windowEvent(nullptr, GUI_event_t::LOOP, nullptr);
+  assert(screen->closed==1 && screen->browser().cleared==1);
+  screen->browser().root="/usb";
   screen->windowEvent(nullptr, GUI_event_t::LOOP, nullptr);
   assert(screen->closed==2 && screen->browser().cleared==2);
   screen->windowEvent(nullptr, GUI_event_t::MEDIA, reinterpret_cast<void *>(1));

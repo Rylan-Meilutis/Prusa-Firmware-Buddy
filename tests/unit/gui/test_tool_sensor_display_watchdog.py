@@ -14,12 +14,16 @@ class ToolSensorDisplayWatchdogTests(unittest.TestCase):
             self.skipTest("C++ compiler unavailable")
         root = pathlib.Path(__file__).resolve().parents[3]
         worker = (root / "src/puppies/puppy_task.cpp").read_text()
-        worker = worker[worker.index(
-            "[[nodiscard]] static bool wait_for_tool_offset_sensor("):]
+        worker = worker[
+            worker.index("[[nodiscard]] static bool wait_for_cyphal_node("):]
+        self.assertIn(
+            ".unknown_stage = BootstrapStage::tool_offset_sensor_unknown,",
+            worker)
+        self.assertIn("wait_for_cyphal_node(bus, tool_offset_sensor_wait)",
+                      worker)
         self.assertLess(
-            worker.index(
-                "bootstrap_state_set(0, BootstrapStage::tool_offset_sensor_unknown);"
-            ), worker.index("cyphal_bridge_host().refresh(bus)"))
+            worker.index("bootstrap_state_set(0, wait.unknown_stage);"),
+            worker.index("bridge_host.refresh(bus)"))
         source = (root / "src/gui/screen_splash.cpp").read_text()
         start = source.index("static void check_tool_sensor_bootstrap(")
         end = source.index("\n#endif", start)

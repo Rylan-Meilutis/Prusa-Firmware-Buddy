@@ -38,7 +38,7 @@
 #include <common/w25x.hpp>
 #include <task_stack_requirements.hpp>
 #include "timing.h"
-#include <buddy/filesystem.h>
+#include <buddy/filesystem.hpp>
 #include "adc.hpp"
 #include <buddy/logging.hpp>
 #include <i2c.hpp>

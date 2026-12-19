@@ -74,7 +74,8 @@ class OrcaIndxFastToolchangeTests(unittest.TestCase):
                                  1)[1].split("bool is_loader_idle()", 1)[0]
         self.assertRegex(
             function,
-            r"#if HAS_INDX\(\)[\s\S]*planner.synchronize\(\);\n#endif\n\s*return true;"
+            r"#if HAS_INDX\(\)[\s\S]*planner\.synchronize\(\);\n#endif\n"
+            r"#if HAS_WASTEBIN_FILL_TRACKING\(\)\s+WastebinWatcher::instance\(\)\.account_sequence\(seq\);\n#endif\n\s*return true;"
         )
         changer = (ROOT /
                    "lib/Marlin/Marlin/src/module/prusa/toolchanger_indx.cpp"

@@ -10,6 +10,12 @@
 #include <utils/progress.hpp>
 #include <fsm/safety_timer_phases.hpp>
 #include <module/printcounter.h>
+#include <option/has_chamber_api.h>
+#include <option/has_htcontroller.h>
+
+#if HAS_CHAMBER_API() && HAS_HTCONTROLLER()
+    #include <feature/chamber/chamber.hpp>
+#endif
 
 namespace {
 void clear_temp_to_display() {
@@ -112,7 +118,7 @@ SafetyTimer::NozzleTargetTemperatures SafetyTimer::original_hotend_targets() con
     } else {
         NozzleTargetTemperatures result;
         for (auto tool : PhysicalToolIndex::all()) {
-            result[tool] = Temperature::degTargetHotend(tool);
+            result[tool] = ::Temperature::degTargetHotend(tool);
         }
         return result;
     }
@@ -249,34 +255,46 @@ void SafetyTimer::trigger() {
         constexpr bool disable_all = true;
 #endif
 
-        const bool bed_heating_disabled = disable_all && bed_timeout_expired && Temperature::degTargetBed() > 0;
+        const bool bed_heating_disabled = disable_all && bed_timeout_expired && ::Temperature::degTargetBed() > 0;
         has_anything_to_disable |= bed_heating_disabled;
+
+#if HAS_CHAMBER_API() && HAS_HTCONTROLLER()
+        // Keep the upstream idle shutdown independent of RME's optional bed timer.
+        // The stored target decides, not the heating capability or the backend: a fault or a lost
+        // controller keeps the target, and a controller that is back resumes the heating unattended.
+        // With the HT controller, only its backend acts on a chamber target.
+        const bool disable_chamber = disable_all && chamber().target_temperature().has_value();
+        has_anything_to_disable |= disable_chamber;
+#else
+        constexpr bool disable_chamber = false;
+#endif
 
         if (has_anything_to_disable) {
 #ifdef ACTION_ON_SAFETY_TIMER_EXPIRED
-            if (nozzle_heating_disabled || bed_heating_disabled) {
+            if (nozzle_heating_disabled || bed_heating_disabled || disable_chamber) {
                 host_action_safety_timer_expired();
             }
 #endif
 
-            if (disable_all && bed_timeout_expired) {
-                Temperature::disable_all_heaters();
-#if HAS_HUMAN_INTERACTIONS()
-                if (bed_heating_disabled) {
-                    marlin_server::set_warning(WarningType::HeatersTimeout);
-                } else if (nozzle_heating_disabled) {
-                    marlin_server::set_warning(WarningType::NozzleTimeout);
-                }
+#if HAS_CHAMBER_API() && HAS_HTCONTROLLER()
+            if (disable_chamber) {
+                // The recursion guard keeps this from restarting the expired timer.
+                chamber().set_target_temperature(std::nullopt);
+            }
 #endif
+            if (disable_all && bed_timeout_expired) {
+                ::Temperature::disable_all_heaters();
                 bed_activity_timer_.stop();
             } else {
-                Temperature::disable_hotend();
-#if HAS_HUMAN_INTERACTIONS()
-                if (nozzle_heating_disabled) {
-                    marlin_server::set_warning(WarningType::NozzleTimeout);
-                }
-#endif
+                ::Temperature::disable_hotend();
             }
+#if HAS_HUMAN_INTERACTIONS()
+            if (bed_heating_disabled || disable_chamber) {
+                marlin_server::set_warning(WarningType::HeatersTimeout);
+            } else if (nozzle_heating_disabled) {
+                marlin_server::set_warning(WarningType::NozzleTimeout);
+            }
+#endif
             activity_timer_.stop();
             clear_temp_to_display();
         }
@@ -306,7 +324,7 @@ void SafetyTimer::trigger() {
     }
 #endif
 
-    Temperature::disable_hotend();
+    ::Temperature::disable_hotend();
     clear_temp_to_display();
 #if HAS_HUMAN_INTERACTIONS()
     if (nozzle_heating_disabled) {
@@ -341,7 +359,7 @@ void SafetyTimer::step() {
         trigger();
     }
 
-    if (state_ == State::restoring && Temperature::are_hotend_temperatures_reached(Temperature::RequireCooling::all_tools)) {
+    if (state_ == State::restoring && ::Temperature::are_hotend_temperatures_reached(::Temperature::RequireCooling::all_tools)) {
         state_ = State::idle;
     }
 }

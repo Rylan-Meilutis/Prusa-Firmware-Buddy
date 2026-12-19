@@ -88,9 +88,10 @@ class PrintPreview : public IPrintPreview {
 
     static constexpr int32_t max_run_period_ms = 50;
     uint32_t new_firmware_open_ms { 0 };
-    static constexpr uint32_t new_firmware_timeout_ms { 30'000 };
 
 public:
+    static constexpr uint32_t new_firmware_timeout_ms { 30'000 };
+    static bool show_firmware_notice();
     enum class Result : uint8_t {
         Wait,
         // Showing the image and asking if print.

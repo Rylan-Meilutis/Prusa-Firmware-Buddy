@@ -151,15 +151,23 @@ int main() {
     @unittest.skipUnless(shutil.which("c++"), "C++ compiler required")
     def test_unchanged_brightness_does_not_touch_panel(self):
         source = (ROOT / "src/leds/led_manager.cpp").read_text()
-        setter = source.split("void LEDManager::set_lcd_brightness", 1)[1]
-        setter = "void LEDManager::set_lcd_brightness" + setter.rsplit(
-            "} // namespace leds", 1)[0]
+        setter = source[
+            source.index("static uint8_t lcd_backlight_pwm"):source.
+            index("#if HAS_LIGHT_DIMMING()",
+                  source.index("static uint8_t lcd_backlight_pwm"))]
+        setter += source[source.index("void LEDManager::apply_lcd_brightness"
+                                      ):source.rindex("} // namespace leds")]
         prelude = r"""
 #include <cstdint>
 #include <cassert>
 #include <array>
 int panel_writes = 0, clears = 0, strip_updates = 0;
-struct LEDManager { bool lcd_brightness_off; void set_lcd_brightness(uint8_t); };
+#include <cmath>
+struct LEDManager { bool lcd_brightness_off; void apply_lcd_brightness(uint8_t); };
+namespace buddy::hw {struct Configuration {
+ static Configuration Instance() {return {};}
+ bool has_display_backlight_control() const {return false;}
+};}
 struct ColorRGBW { unsigned data; ColorRGBW(int,int g,int): data(g) {} };
 struct Strip {
  std::array<unsigned,4> pixels{0x123456,0x234567,0x345678,0};
@@ -192,16 +200,16 @@ void ili9488_clear_full_black() {{ ++clears; }}
 int main() {
  LEDManager manager;
  for (int brightness : {100, 50, 0, 0, 75, 100}) {
-  manager.set_lcd_brightness(brightness);
+  manager.apply_lcd_brightness(brightness);
   int writes = panel_writes, black_clears = clears;
-  for (int i=0; i<100; ++i) manager.set_lcd_brightness(brightness);
+  for (int i=0; i<100; ++i) manager.apply_lcd_brightness(brightness);
   assert(writes == panel_writes && black_clears == clears);
   assert(manager.lcd_brightness_off == (brightness == 0));
 #if HAS_ILI9488_DISPLAY()
   // Sleeping, waking, and changing the LCD must not touch status pixels.
   assert(strip.pixels[0]==0x123456 && strip.pixels[1]==0x234567
          && strip.pixels[2]==0x345678);
-  assert(strip.pixels[3]==unsigned(brightness*255/100));
+  assert(strip.pixels[3]==lcd_backlight_pwm(brightness*255/100));
 #endif
  }
  assert(clears == 1);

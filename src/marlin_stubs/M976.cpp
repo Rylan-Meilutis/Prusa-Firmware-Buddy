@@ -39,15 +39,11 @@
 #if HAS_SPOOL_JOIN()
     #include <module/prusa/spool_join.hpp>
 #endif
-#include <option/has_wastebin_fill_tracking.h>
 #if HAS_INDX()
     #include <nozzle_cleaner.hpp>
     #include <pa_calibration_cache_storage.hpp>
     #include <fanctl/fanctl.hpp>
     #include <feature/dock_cooldown/controller.hpp>
-#endif
-#if HAS_WASTEBIN_FILL_TRACKING()
-    #include <feature/wastebin_watcher/wastebin_watcher.hpp>
 #endif
 #include <printers.h>
 #include <tool_index.hpp>
@@ -1065,9 +1061,7 @@ bool eject_accumulated_indx_pellet(buddy::m976_indx_pellet_policy::Budget &pelle
     thermalManager.set_print_fan_speed(previous_fan_pwm);
     pellet = {};
     ++usage.ejections;
-    #if HAS_WASTEBIN_FILL_TRACKING()
-    WastebinWatcher::instance().account_ejected_pellet();
-    #endif
+    // load_and_execute(eject_blob) already accounted for the deposited volume.
     return true;
 }
 #endif
