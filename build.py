@@ -840,7 +840,15 @@ def check_indx_runtime_memory(symbol_table: str) -> int:
                 fields[0], 16), int(fields[1], 16) if len(fields) == 4 else 0)
     heap_start = symbols["end"][0]
     heap_end = symbols["_estack"][0] - 2048
-    stack_start, stack_size = symbols["_ZL10task_stack"]
+    # With LTO GCC can privatize the local symbol (CORE One L INDX).
+    # Require a single, sized task stack; never choose an arbitrary match.
+    stacks = [
+        bounds for name, bounds in symbols.items()
+        if re.fullmatch(r"_ZL10task_stack(?:\.lto_priv\.\d+)?", name)
+    ]
+    if len(stacks) != 1:
+        raise ValueError("Expected one INDX task stack in the ELF")
+    stack_start, stack_size = stacks[0]
     if not (0x10000000 <= stack_start < stack_start + stack_size <=
             0x10010000):
         raise ValueError("INDX task stacks must stay entirely in CCM")
